@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for verified PulseCrate drive format requests
+
+[Path]
+PathExists=/var/lib/pulsecrate/format-drive/request.json
+Unit=pulsecrate-format.service
+
+[Install]
+WantedBy=multi-user.target
