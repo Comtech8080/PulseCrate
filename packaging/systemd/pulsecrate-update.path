@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for PulseCrate package upgrade requests
+
+[Path]
+PathExists=/var/lib/pulsecrate/updates/install.request
+Unit=pulsecrate-update.service
+
+[Install]
+WantedBy=multi-user.target
