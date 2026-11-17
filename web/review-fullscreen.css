@@ -1,0 +1,118 @@
+/* Full-screen review: full-width waveform above the editing columns. */
+.review:fullscreen,
+.review.review-fullscreen {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  gap: 10px 16px;
+}
+
+.review:fullscreen .library-waveform,
+.review.review-fullscreen .library-waveform {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  order: initial;
+  margin: 0;
+  padding: 8px 12px 5px;
+}
+
+.review:fullscreen .library-waveform .cue-waveform-wrap,
+.review.review-fullscreen .library-waveform .cue-waveform-wrap {
+  margin: 5px 0;
+}
+
+.review:fullscreen .library-waveform canvas,
+.review.review-fullscreen .library-waveform canvas {
+  height: 110px;
+}
+
+.review:fullscreen .review-media-column,
+.review.review-fullscreen .review-media-column {
+  grid-column: 1;
+  grid-row: 3;
+}
+
+.review:fullscreen .review-core-column,
+.review.review-fullscreen .review-core-column {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+.review:fullscreen .review-analysis-column,
+.review.review-fullscreen .review-analysis-column {
+  grid-column: 3;
+  grid-row: 3;
+}
+
+.review:fullscreen #player,
+.review.review-fullscreen #player {
+  order: initial;
+  height: 100%;
+  margin: 0;
+}
+
+.review:fullscreen .actions,
+.review.review-fullscreen .actions {
+  grid-column: 1 / -1;
+  grid-row: 4;
+}
+
+.cue-waveform-wrap.scrubbing canvas {
+  cursor: ew-resize;
+}
+
+/* High-visibility VirtualDJ-style cue markers, used in every waveform view. */
+.waveform-cue-marker {
+  --marker-color: #ff4f87;
+  width: 3px;
+  background: var(--marker-color);
+  box-shadow: 0 0 0 1px #06101c, 0 0 8px var(--marker-color);
+}
+
+.waveform-cue-markers {
+  z-index: 5;
+}
+
+.waveform-cue-marker:nth-child(4n + 2) { --marker-color: #ffd34e; }
+.waveform-cue-marker:nth-child(4n + 3) { --marker-color: #55e6a5; }
+.waveform-cue-marker:nth-child(4n + 4) { --marker-color: #9d7cff; }
+
+.waveform-cue-marker::before {
+  border-left-color: var(--marker-color);
+}
+
+.waveform-cue-marker .cue-marker-card {
+  top: 4px;
+  padding: 3px 6px;
+  border: 1px solid var(--marker-color);
+  border-radius: 5px;
+  background: #071522e8;
+  color: #fff;
+  text-shadow: none;
+  box-shadow: 0 2px 7px #0009;
+}
+
+/* Keep cues at the same or nearby time readable instead of stacking every label. */
+.waveform-cue-marker:nth-child(4n + 2) .cue-marker-card { top: 27px; }
+.waveform-cue-marker:nth-child(4n + 3) .cue-marker-card { top: 50px; }
+.waveform-cue-marker:nth-child(4n + 4) .cue-marker-card { top: 73px; }
+
+.waveform-cue-marker .cue-marker-card > span:not(.cue-marker-actions) {
+  display: inline;
+  color: #d9e3ec;
+}
+
+.waveform-cue-marker .cue-marker-card small::before {
+  content: " • ";
+}
+
+.cue-preview .cue-play-button {
+  cursor: pointer;
+  border: 1px solid #50456f;
+  transition: border-color .15s, background .15s;
+}
+
+.cue-preview .cue-play-button:hover,
+.cue-preview .cue-play-button:focus-visible {
+  border-color: #a58cff;
+  background: #352d4c;
+  outline: none;
+}
