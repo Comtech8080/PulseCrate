@@ -1,0 +1,4 @@
+ALTER TABLE tracks ADD COLUMN bpm_source TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE tracks ADD COLUMN bpm_confidence INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tracks ADD COLUMN embedded_bpm REAL;
+ALTER TABLE tracks ADD COLUMN analyzed_bpm REAL;
