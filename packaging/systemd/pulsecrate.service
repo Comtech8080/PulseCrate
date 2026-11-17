@@ -1,0 +1,24 @@
+[Unit]
+Description=PulseCrate music and video manager
+After=network.target local-fs.target
+
+[Service]
+Type=simple
+User=pulsecrate
+Group=pulsecrate
+WorkingDirectory=/var/lib/pulsecrate
+ExecStart=/usr/bin/python3 -m pulsecrate.server
+Restart=always
+RestartSec=3
+Environment=PYTHONPATH=/usr/lib/pulsecrate
+Environment=PULSECRATE_CONFIG=/etc/pulsecrate/config.json
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pulsecrate -/media -/mnt -/run/media
+
+[Install]
+WantedBy=multi-user.target
