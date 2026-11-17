@@ -1,0 +1,15 @@
+{
+  "bind": "0.0.0.0",
+  "port": 80,
+  "data_dir": "/var/lib/pulsecrate",
+  "library_dir": "/var/lib/pulsecrate/library",
+  "incoming_dir": "/var/lib/pulsecrate/incoming",
+  "genre_mode": "apply_after_approval",
+  "genre_confidence": 80,
+  "secondary_genre_confidence": 70,
+  "max_genres": 5,
+  "existing_genres": "merge"
+  ,"popularity_mode": "require_approval"
+  ,"popularity_threshold": 70
+  ,"popularity_region": "US / Canada"
+}
