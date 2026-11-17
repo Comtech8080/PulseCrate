@@ -1,0 +1,7 @@
+[Unit]
+Description=Install a validated PulseCrate upgrade
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/pulsecrate/pulsecrate-update-helper
