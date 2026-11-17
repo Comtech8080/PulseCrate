@@ -1,0 +1,10 @@
+Package: pulsecrate
+Version: 1.2.35
+Section: sound
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.12), ffmpeg, yt-dlp, python3-mutagen, udev, util-linux, mount, exfatprogs, parted
+Maintainer: PulseCrate Project
+Description: Self-hosted music and music-video manager
+ PulseCrate imports, reviews, tags, organizes and previews media directly on
+ portable USB libraries prepared for VirtualDJ.
