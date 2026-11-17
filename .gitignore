@@ -1,0 +1,66 @@
+# Credentials and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+config/local.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+build/
+coverage/
+.npm/
+
+# Runtime data, logs, and databases
+*.log
+logs/
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+
+# Local media libraries and mounted drives
+media/
+music/
+videos/
+uploads/
+mounts/
+mnt/
+*.mp3
+*.flac
+*.wav
+*.aiff
+*.m4a
+*.mp4
+*.mkv
+*.avi
+
+# Generated packages and temporary files
+*.deb
+*.rpm
+*.tar.gz
+*.zip
+*.tmp
+*.bak
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
