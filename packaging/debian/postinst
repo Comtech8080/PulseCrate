@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+
+rm -f /etc/sudoers.d/pulsecrate-format-drive
+
+if ! getent group pulsecrate >/dev/null; then
+    addgroup --system pulsecrate
+fi
+if ! getent passwd pulsecrate >/dev/null; then
+    adduser --system --ingroup pulsecrate --home /var/lib/pulsecrate \
+        --no-create-home --shell /usr/sbin/nologin pulsecrate
+fi
+
+install -d -o pulsecrate -g pulsecrate -m 0750 \
+    /var/lib/pulsecrate \
+    /var/lib/pulsecrate/incoming \
+    /var/lib/pulsecrate/library \
+    /var/lib/pulsecrate/updates
+install -d -o pulsecrate -g pulsecrate -m 0750 /var/lib/pulsecrate/format-drive
+
+if [ ! -f /etc/pulsecrate/config.json ]; then
+    cp /usr/share/pulsecrate/config.default.json /etc/pulsecrate/config.json
+    chmod 0640 /etc/pulsecrate/config.json
+    chown root:pulsecrate /etc/pulsecrate/config.json
+fi
+
+PYTHONPATH=/usr/lib/pulsecrate PULSECRATE_CONFIG=/etc/pulsecrate/config.json \
+    runuser -u pulsecrate -- /usr/bin/python3 -m pulsecrate.server --migrate-only
+
+systemctl daemon-reload
+udevadm control --reload-rules || true
+systemctl enable pulsecrate.service >/dev/null
+systemctl enable --now pulsecrate-update.path >/dev/null
+systemctl enable --now pulsecrate-format.path >/dev/null
+if systemctl is-active --quiet pulsecrate.service; then
+    systemctl restart pulsecrate.service
+else
+    systemctl start pulsecrate.service
+fi
+
+lsblk -rpn -o NAME,TYPE | while read -r device device_type; do
+    if [ "$device_type" = part ]; then
+        /usr/lib/pulsecrate/pulsecrate-usb-mount mount "$device" >/dev/null 2>&1 || true
+    fi
+done
+
+port_suffix=$(/usr/bin/python3 -c 'import json; p=int(json.load(open("/etc/pulsecrate/config.json")).get("port", 80)); print("" if p == 80 else ":" + str(p))')
+echo "PulseCrate is available at http://SERVER-IP${port_suffix}"
