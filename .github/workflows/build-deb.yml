@@ -1,0 +1,57 @@
+name: Build Debian package
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'web/**'
+      - 'migrations/**'
+      - 'packaging/**'
+      - 'config/**'
+      - 'docs/**'
+      - 'scripts/build-deb.sh'
+      - 'scripts/check-source.sh'
+      - 'VERSION'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'web/**'
+      - 'migrations/**'
+      - 'packaging/**'
+      - 'config/**'
+      - 'docs/**'
+      - 'scripts/build-deb.sh'
+      - 'scripts/check-source.sh'
+      - 'VERSION'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require complete source tree
+        run: |
+          for path in src/pulsecrate/server.py web/index.html migrations packaging/debian/control; do
+            test -f "$path" || { echo "::error::Missing $path. Import the recovered source bundle first."; exit 1; }
+          done
+      - name: Validate code
+        run: bash scripts/check-source.sh
+      - name: Build Debian package
+        run: bash scripts/build-deb.sh
+      - name: Verify package metadata
+        run: |
+          version="$(cat VERSION)"
+          pkg="dist/pulsecrate_${version}_all.deb"
+          test -f "$pkg"
+          test "$(dpkg-deb --field "$pkg" Package)" = "pulsecrate"
+          test "$(dpkg-deb --field "$pkg" Version)" = "$version"
+          dpkg-deb --contents "$pkg" >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulsecrate-deb
+          path: dist/*.deb
+          if-no-files-found: error
