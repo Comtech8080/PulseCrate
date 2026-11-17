@@ -1,0 +1,13 @@
+[Unit]
+Description=Mount USB drive %I for PulseCrate
+BindsTo=dev-%i.device
+After=dev-%i.device
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/pulsecrate/pulsecrate-usb-mount mount /dev/%I
+ExecStop=/usr/lib/pulsecrate/pulsecrate-usb-mount unmount /dev/%I
+TimeoutStartSec=30
+TimeoutStopSec=20
