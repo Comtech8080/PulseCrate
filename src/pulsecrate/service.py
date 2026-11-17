@@ -1,0 +1,1514 @@
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .db import connect, track_dict
+from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags
+from .virtualdj import read_cues, write_cues
+from .genre_detection import MusicBrainzGenreDetector, is_musical_genre
+from .popularity import PopularityDetector
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class DuplicateMediaError(ValueError):
+    def __init__(self, track):
+        self.track = track
+        super().__init__(f'Duplicate of "{track["title"]}" by {track["artist"]}')
+
+
+class LibraryService:
+    def __init__(self, db, config, genre_detector=None, popularity_detector=None):
+        self.db = db
+        self.config = config
+        Path(config["incoming_dir"]).mkdir(parents=True, exist_ok=True)
+        (Path(config["incoming_dir"]) / "Music").mkdir(parents=True, exist_ok=True)
+        (Path(config["incoming_dir"]) / "Music Videos").mkdir(parents=True, exist_ok=True)
+        Path(config["library_dir"]).mkdir(parents=True, exist_ok=True)
+        data_dir = config.get("data_dir") or str(Path(config["incoming_dir"]).parent)
+        self.update_dir = Path(data_dir) / "updates"
+        self.update_dir.mkdir(parents=True, exist_ok=True)
+        self.package_archive_dir = self.update_dir / "archive"
+        self.package_archive_dir.mkdir(parents=True, exist_ok=True)
+        self.genre_detector = genre_detector or MusicBrainzGenreDetector()
+        self.popularity_detector = popularity_detector or PopularityDetector()
+        self._bpm_scan_lock = threading.Lock()
+        self._bpm_scan_status = {
+            "stage": "idle", "total": 0, "processed": 0, "detected": 0,
+            "failed": 0, "percent": 0, "current_file": "",
+            "message": "Waiting for the automatic BPM scan.",
+        }
+        self._migration_lock = threading.Lock()
+        self._migration_status = {"stage": "idle", "message": "No library migration is running."}
+        self._youtube_lock = threading.Lock()
+        self._youtube_jobs = {}
+        self._refresh_active_drive_descriptor()
+
+    @staticmethod
+    def _youtube_url(value):
+        from urllib.parse import urlparse
+        url = str(value or "").strip()
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        allowed = host in {"youtu.be", "youtube.com"} or host.endswith(".youtube.com")
+        if parsed.scheme not in {"http", "https"} or not allowed:
+            raise ValueError("Paste a valid YouTube video URL")
+        return url
+
+    def youtube_download_status(self, job_id):
+        with self._youtube_lock:
+            status = self._youtube_jobs.get(str(job_id or ""))
+            if not status:
+                raise KeyError("YouTube import not found")
+            return dict(status)
+
+    def _set_youtube_status(self, job_id, **values):
+        with self._youtube_lock:
+            current = self._youtube_jobs.get(job_id, {})
+            self._youtube_jobs[job_id] = {**current, **values, "updated_at": now()}
+
+    def start_youtube_download(self, url, media_type="video", quality="1080p"):
+        url = self._youtube_url(url)
+        if media_type not in {"audio", "video"}:
+            raise ValueError("Choose Audio or Video")
+        if quality not in {"best", "1080p", "720p", "480p"}:
+            raise ValueError("Choose a supported video quality")
+        with self._youtube_lock:
+            if any(job.get("stage") in {"queued", "downloading", "processing"} for job in self._youtube_jobs.values()):
+                raise ValueError("Another YouTube import is already running")
+            job_id = uuid.uuid4().hex
+            self._youtube_jobs[job_id] = {
+                "job_id": job_id, "stage": "queued", "percent": 0,
+                "message": "YouTube import queued.", "media_type": media_type,
+                "quality": quality, "created_at": now(), "updated_at": now(),
+            }
+        threading.Thread(target=self._run_youtube_download,
+                         args=(job_id, url, media_type, quality), daemon=True).start()
+        return self.youtube_download_status(job_id)
+
+    def search_youtube(self, query, limit=10):
+        query = re.sub(r"\s+", " ", str(query or "")).strip()
+        if len(query) < 2:
+            raise ValueError("Enter an artist or song title to search YouTube")
+        if len(query) > 200:
+            raise ValueError("YouTube search is too long")
+        limit = max(1, min(15, int(limit)))
+        try:
+            result = subprocess.run(
+                ["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings",
+                 f"ytsearch{limit}:{query}"], capture_output=True, text=True, timeout=45, check=True,
+            )
+            payload = json.loads(result.stdout)
+        except FileNotFoundError as exc:
+            raise ValueError("YouTube support is not installed on this PulseCrate server") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("YouTube search timed out. Try again.") from exc
+        except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            message = getattr(exc, "stderr", "") or "YouTube search was unavailable"
+            raise ValueError(str(message).strip()[-300:]) from exc
+        rows = []
+        for entry in payload.get("entries") or []:
+            video_id = str(entry.get("id") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+                continue
+            rows.append({
+                "id": video_id, "title": str(entry.get("title") or "Untitled")[:300],
+                "channel": str(entry.get("channel") or entry.get("uploader") or "Unknown channel")[:200],
+                "duration": float(entry.get("duration") or 0),
+                "url": f"https://www.youtube.com/watch?v={video_id}",
+                "thumbnail": f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg",
+            })
+        return rows
+
+    def _run_youtube_download(self, job_id, url, media_type, quality):
+        work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "youtube" / job_id
+        try:
+            work.mkdir(parents=True, exist_ok=False)
+            command = ["yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--max-filesize", "20G",
+                       "--socket-timeout", "30", "--progress-template", "download:%(progress._percent_str)s",
+                       "--output", str(work / "%(title).180B [%(id)s].%(ext)s")]
+            if media_type == "audio":
+                command += ["--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"]
+            else:
+                height = {"1080p": 1080, "720p": 720, "480p": 480}.get(quality)
+                selector = f"bv*[height<={height}]+ba/b[height<={height}]" if height else "bv*+ba/b"
+                command += ["--format", selector, "--merge-output-format", "mp4"]
+            command.append(url)
+            self._set_youtube_status(job_id, stage="downloading", message="Downloading from YouTube.")
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            output_lines = []
+            for line in process.stdout or []:
+                line = line.strip()
+                output_lines.append(line)
+                match = re.search(r"download:\s*([0-9.]+)%", line)
+                if match:
+                    percent = max(0, min(99, float(match.group(1))))
+                    self._set_youtube_status(job_id, percent=percent,
+                                             message=f"Downloading from YouTube: {percent:.0f}%")
+            if process.wait():
+                detail = next((line for line in reversed(output_lines) if line), "YouTube download failed")
+                raise ValueError(detail[-300:])
+            files = [item for item in work.iterdir() if item.is_file() and item.suffix.lower() in ALL_EXTENSIONS]
+            if len(files) != 1:
+                raise ValueError("YouTube did not return one supported media file")
+            downloaded = files[0]
+            self._set_youtube_status(job_id, stage="processing", percent=100,
+                                     message="Checking duplicates and analyzing the media file.")
+            with downloaded.open("rb") as source:
+                track = self.import_file(downloaded.name, source)
+            self._set_youtube_status(job_id, stage="complete", percent=100,
+                                     message="YouTube import complete.", track=track)
+        except DuplicateMediaError as exc:
+            self._set_youtube_status(job_id, stage="duplicate", percent=100,
+                                     message=str(exc), track=exc.track)
+        except Exception as exc:
+            self._set_youtube_status(job_id, stage="failed", message=str(exc), error=str(exc))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def library_migration_status(self):
+        with self._migration_lock:
+            return dict(self._migration_status)
+
+    def _set_migration_status(self, **values):
+        with self._migration_lock:
+            self._migration_status = {**self._migration_status, **values, "updated_at": now()}
+
+    def start_library_migration(self, target_path):
+        current = self.library_migration_status()
+        if current.get("stage") in {"scanning", "copying", "verifying", "database"}:
+            raise ValueError("A library migration is already running")
+        source_value = self.config.get("active_drive_path")
+        if not source_value:
+            raise ValueError("Choose an active PulseCrate USB library before migrating")
+        source = Path(source_value).resolve()
+        target = Path(str(target_path or "")).resolve()
+        drives = {Path(item["path"]).resolve(): item for item in self.usb_drives() if item.get("path")}
+        target_drive = drives.get(target)
+        if not target_drive or not target_drive.get("writable"):
+            raise ValueError("Select another mounted writable USB drive")
+        if source == target:
+            raise ValueError("Select a drive other than the active library")
+        existing = target / "PulseCrate"
+        if existing.exists() and any(existing.iterdir()):
+            raise ValueError("The destination already contains a PulseCrate library")
+        request_id = uuid.uuid4().hex
+        self._migration_status = {
+            "request_id": request_id, "stage": "scanning", "source": str(source),
+            "target": str(target), "message": "Calculating the library size.",
+            "bytes_total": 0, "bytes_copied": 0, "files_total": 0, "files_copied": 0,
+            "percent": 0, "updated_at": now(),
+        }
+        threading.Thread(target=self._run_library_migration, args=(request_id, source, target), daemon=True).start()
+        return self.library_migration_status()
+
+    def _run_library_migration(self, request_id, source, target):
+        ignored = {"system volume information", "$recycle.bin", ".trashes", ".spotlight-v100"}
+        database = Path(self.config["database"]).resolve()
+        try:
+            files = []
+            total = 0
+            for directory, names, filenames in os.walk(source, followlinks=False):
+                names[:] = [name for name in names if name.lower() not in ignored]
+                base = Path(directory)
+                for name in filenames:
+                    item = base / name
+                    try:
+                        if item.is_symlink():
+                            continue
+                        resolved = item.resolve()
+                        if resolved == database or item.name in {database.name + "-wal", database.name + "-shm"}:
+                            continue
+                        size = item.stat().st_size
+                    except OSError:
+                        continue
+                    files.append((item, item.relative_to(source), size))
+                    total += size
+            database_size = database.stat().st_size if database.exists() else 0
+            required = total + database_size
+            free = shutil.disk_usage(target).free
+            if required > free:
+                raise ValueError(f"The destination needs {required - free} more bytes of free space")
+            self._set_migration_status(stage="copying", message="Copying the library to the new drive.",
+                                       bytes_total=required, files_total=len(files) + 1)
+            copied = 0
+            for index, (item, relative, size) in enumerate(files, 1):
+                destination = target / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, destination)
+                copied += size
+                self._set_migration_status(
+                    bytes_copied=copied, files_copied=index,
+                    percent=min(99, round(copied / max(1, required) * 100, 1)),
+                    current_file=str(relative),
+                )
+            self._set_migration_status(stage="verifying", message="Verifying the copied files.")
+            for item, relative, size in files:
+                copied_item = target / relative
+                if not copied_item.is_file() or copied_item.stat().st_size != size:
+                    raise OSError(f"Verification failed for {relative}")
+            self._set_migration_status(stage="database", message="Creating a consistent database copy.")
+            target_database = target / "PulseCrate" / ".pulsecrate" / "pulsecrate.db"
+            target_database.parent.mkdir(parents=True, exist_ok=True)
+            portable = sqlite3.connect(target_database)
+            try:
+                self.db.backup(portable)
+                portable.execute(
+                    "INSERT INTO settings(key,value_json,updated_at) VALUES ('active_drive_path',?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at",
+                    (json.dumps(str(target)), now()),
+                )
+                portable.commit()
+            finally:
+                portable.close()
+            descriptor = target / "PulseCrate" / ".pulsecrate" / "drive.json"
+            try:
+                info = json.loads(descriptor.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {"format": "pulsecrate-portable-drive", "database_version": 1}
+            info.update({"drive_id": str(uuid.uuid4()), "name": self._volume_label(target),
+                         "migrated_from": str(source), "migrated_at": now()})
+            descriptor.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+            self._set_migration_status(
+                stage="complete", message="Migration complete. The new drive is ready to activate.",
+                bytes_copied=required, files_copied=len(files) + 1, percent=100,
+                current_file="", completed_at=now(),
+            )
+        except Exception as exc:
+            self._set_migration_status(stage="failed", message=str(exc), error=str(exc))
+
+    def _refresh_active_drive_descriptor(self):
+        root_value = self.config.get("active_drive_path")
+        if not root_value:
+            return
+        root = Path(root_value)
+        # Never create a look-alike mount directory on the system disk when a
+        # configured portable drive has been unplugged.
+        if self._allowed_export_root(root) and not self._is_mounted_path(root):
+            return
+        metadata_dir = root / "PulseCrate" / ".pulsecrate"
+        metadata_dir.mkdir(parents=True, exist_ok=True)
+        descriptor = metadata_dir / "drive.json"
+        try:
+            existing = json.loads(descriptor.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            existing = {}
+        info = {
+            "format": "pulsecrate-portable-drive",
+            "database_version": 2,
+            "database_file": "pulsecrate.db",
+            "drive_id": existing.get("drive_id") or str(uuid.uuid4()),
+            "name": existing.get("name") or root.name,
+            "origin_installation_id": existing.get("origin_installation_id") or self._installation_id(),
+            "last_opened_at": now(),
+            "track_count": int(self.db.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]),
+        }
+        temporary = descriptor.with_suffix(".tmp")
+        temporary.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(descriptor)
+
+    def package_status(self, installed_version):
+        status_path = self.update_dir / "status.json"
+        status = {
+            "installed_version": installed_version,
+            "stage": "idle",
+            "message": "No upgrade is staged.",
+            "candidate_version": None,
+            "log": "",
+        }
+        if status_path.is_file():
+            try:
+                status.update(json.loads(status_path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                status.update(stage="failed", message="The Package Manager status file could not be read.")
+        log_path = self.update_dir / "install.log"
+        if log_path.is_file():
+            try:
+                status["log"] = "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-100:])
+            except OSError:
+                pass
+        return status
+
+    def stage_package(self, filename, source, installed_version):
+        if Path(filename).suffix.lower() != ".deb":
+            raise ValueError("Select a PulseCrate .deb package")
+        temporary = self.update_dir / "pulsecrate-update.deb.tmp"
+        destination = self.update_dir / "pulsecrate-update.deb"
+        digest = hashlib.sha256()
+        size = 0
+        with temporary.open("wb") as output:
+            while True:
+                block = source.read(1024 * 1024)
+                if not block:
+                    break
+                size += len(block)
+                if size > 2 * 1024 * 1024 * 1024:
+                    temporary.unlink(missing_ok=True)
+                    raise ValueError("Package exceeds the 2 GB limit")
+                digest.update(block)
+                output.write(block)
+        try:
+            package_name = subprocess.check_output(
+                ["dpkg-deb", "--field", str(temporary), "Package"], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+            candidate = subprocess.check_output(
+                ["dpkg-deb", "--field", str(temporary), "Version"], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+        except (OSError, subprocess.CalledProcessError):
+            temporary.unlink(missing_ok=True)
+            raise ValueError("The selected file is not a valid Debian package")
+        if package_name != "pulsecrate":
+            temporary.unlink(missing_ok=True)
+            raise ValueError("Only PulseCrate packages can be installed")
+        newer = subprocess.run(
+            ["dpkg", "--compare-versions", candidate, "gt", installed_version],
+            check=False,
+        ).returncode == 0
+        if not newer:
+            temporary.unlink(missing_ok=True)
+            raise ValueError(f"Version {candidate} is not newer than installed version {installed_version}")
+        temporary.replace(destination)
+        archived = self.package_archive_dir / f"pulsecrate_{candidate}_all.deb"
+        shutil.copy2(destination, archived)
+        result = {
+            "stage": "ready",
+            "message": f"PulseCrate {candidate} is validated and ready to install.",
+            "candidate_version": candidate,
+            "sha256": digest.hexdigest(),
+            "size_bytes": size,
+            "updated_at": now(),
+        }
+        (self.update_dir / "status.json").write_text(json.dumps(result), encoding="utf-8")
+        self.audit("package.staged", None, {"version": candidate, "sha256": result["sha256"]})
+        return {**result, "installed_version": installed_version}
+
+    def request_package_install(self, installed_version):
+        status = self.package_status(installed_version)
+        if status.get("stage") != "ready" or not (self.update_dir / "pulsecrate-update.deb").is_file():
+            raise ValueError("No validated PulseCrate upgrade is ready")
+        (self.update_dir / "install.request").write_text(
+            json.dumps({"mode": "upgrade", "requested_at": now()}) + "\n", encoding="utf-8"
+        )
+        status.update(stage="queued", message="Upgrade queued. Installation is starting.")
+        (self.update_dir / "status.json").write_text(json.dumps(status), encoding="utf-8")
+        self.audit("package.install_requested", None, {"version": status.get("candidate_version")})
+        return status
+
+    def package_versions(self, installed_version):
+        versions = []
+        for path in self.package_archive_dir.glob("pulsecrate_*_all.deb"):
+            try:
+                name = subprocess.check_output(
+                    ["dpkg-deb", "--field", str(path), "Package"], text=True, stderr=subprocess.DEVNULL
+                ).strip()
+                version = subprocess.check_output(
+                    ["dpkg-deb", "--field", str(path), "Version"], text=True, stderr=subprocess.DEVNULL
+                ).strip()
+            except (OSError, subprocess.CalledProcessError):
+                continue
+            if name != "pulsecrate":
+                continue
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            versions.append({
+                "version": version, "filename": path.name, "size_bytes": path.stat().st_size,
+                "sha256": digest, "installed": version == installed_version,
+            })
+        def version_key(item):
+            return tuple(int(part) if part.isdigit() else part for part in re.split(r"([0-9]+)", item["version"]))
+        return sorted(versions, key=version_key, reverse=True)
+
+    def archived_package(self, version):
+        if not re.fullmatch(r"[0-9A-Za-z.+:~-]+", str(version)):
+            raise ValueError("Invalid package version")
+        path = self.package_archive_dir / f"pulsecrate_{version}_all.deb"
+        if not path.is_file():
+            raise ValueError("That PulseCrate version is not available")
+        return path
+
+    def request_package_restore(self, version, installed_version):
+        source = self.archived_package(version)
+        if version == installed_version:
+            raise ValueError(f"PulseCrate {version} is already installed")
+        shutil.copy2(source, self.update_dir / "pulsecrate-update.deb")
+        request = {"mode": "restore", "requested_at": now(), "version": version}
+        (self.update_dir / "install.request").write_text(json.dumps(request) + "\n", encoding="utf-8")
+        result = {
+            "stage": "queued",
+            "message": f"Restore to PulseCrate {version} is queued. Application data will be preserved.",
+            "candidate_version": version, "restore": True, "updated_at": now(),
+        }
+        (self.update_dir / "status.json").write_text(json.dumps(result), encoding="utf-8")
+        self.audit("package.restore_requested", None, {"from": installed_version, "to": version})
+        return {**result, "installed_version": installed_version}
+
+    def list_tracks(self, query="", decade="", media_type="", status=""):
+        sql = "SELECT * FROM tracks WHERE 1=1"
+        args = []
+        if query:
+            sql += " AND (title LIKE ? OR artist LIKE ? OR genres_json LIKE ?)"
+            term = f"%{query}%"
+            args += [term, term, term]
+        if decade:
+            sql += " AND decade=?"
+            args.append(decade)
+        if media_type:
+            sql += " AND media_type=?"
+            args.append(media_type)
+        if status == "approved":
+            sql += " AND approved=1"
+        elif status == "review":
+            sql += " AND approved=0"
+        sql += " ORDER BY imported_at DESC, id DESC"
+        return [track_dict(row) for row in self.db.execute(sql, args)]
+
+    def get_settings(self):
+        result = {
+            "http_port": int(self.config.get("port", 80)),
+            "genre_mode": self.config.get("genre_mode", "apply_after_approval"),
+            "genre_confidence": int(self.config.get("genre_confidence", 80)),
+            "secondary_genre_confidence": int(self.config.get("secondary_genre_confidence", 70)),
+            "max_genres": int(self.config.get("max_genres", 5)),
+            "existing_genres": self.config.get("existing_genres", "merge"),
+            "popularity_mode": self.config.get("popularity_mode", "automatic"),
+            "popularity_threshold": int(self.config.get("popularity_threshold", 70)),
+            "popularity_region": self.config.get("popularity_region", "US / Canada"),
+            "active_drive_path": self.config.get("active_drive_path", ""),
+            "drive_mappings": {},
+            "spotify_client_id": self.config.get("spotify_client_id", ""),
+            "spotify_redirect_uri": self.config.get("spotify_redirect_uri", ""),
+        }
+        for row in self.db.execute("SELECT key, value_json FROM settings"):
+            result[row["key"]] = json.loads(row["value_json"])
+        if result["popularity_region"] in {"Canada", "US/Canada", "USA / Canada"}:
+            result["popularity_region"] = "US / Canada"
+        self.config.update(result)
+        return result
+
+    def update_settings(self, values):
+        allowed = {
+            "http_port",
+            "genre_mode", "genre_confidence", "secondary_genre_confidence",
+            "max_genres", "existing_genres",
+            "popularity_mode", "popularity_threshold", "popularity_region",
+            "active_drive_path",
+            "drive_mappings",
+            "spotify_client_id", "spotify_redirect_uri",
+        }
+        for key, value in values.items():
+            if key not in allowed:
+                continue
+            if key in {"genre_confidence", "secondary_genre_confidence"}:
+                value = max(0, min(100, int(value)))
+            if key == "popularity_threshold":
+                value = max(0, min(100, int(value)))
+            if key == "max_genres":
+                value = max(1, min(20, int(value)))
+            if key == "http_port":
+                value = int(value)
+                if value < 1 or value > 65535:
+                    raise ValueError("HTTP port must be between 1 and 65535")
+            if key == "active_drive_path":
+                value = str(value).strip()
+                if value:
+                    value = str(Path(value).resolve())
+                    if not self._allowed_export_root(Path(value)):
+                        raise ValueError("Active library drive must be mounted under /media, /mnt, or /run/media")
+                    if not Path(value).is_dir() or not os.access(value, os.W_OK):
+                        raise ValueError("The selected USB drive is not connected or writable")
+                    (Path(value) / "PulseCrate" / ".pulsecrate").mkdir(parents=True, exist_ok=True)
+            if key == "drive_mappings":
+                if not isinstance(value, dict):
+                    raise ValueError("Drive mappings must be an object")
+                value = {str(k)[:200]: str(v).strip()[:60] for k, v in value.items() if str(v).strip()}
+            self.db.execute(
+                "INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+                (key, json.dumps(value), now()),
+            )
+        self.db.commit()
+        if "http_port" in values or "active_drive_path" in values:
+            runtime_path = Path(self.config["runtime_settings"])
+            try:
+                runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                runtime = {}
+            if "http_port" in values:
+                runtime["http_port"] = int(values["http_port"])
+                self.config["port"] = runtime["http_port"]
+            if "active_drive_path" in values:
+                runtime["active_drive_path"] = str(values["active_drive_path"]).strip()
+                self.config["active_drive_path"] = runtime["active_drive_path"]
+            temporary_path = runtime_path.with_suffix(".tmp")
+            temporary_path.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
+            temporary_path.replace(runtime_path)
+        self.audit("settings.updated", None, values)
+        return self.get_settings()
+
+    @staticmethod
+    def _allowed_export_root(path):
+        value = str(Path(path).resolve())
+        return any(value == prefix or value.startswith(prefix + os.sep) for prefix in ("/media", "/mnt", "/run/media"))
+
+    @staticmethod
+    def _flatten_block_devices(devices, parent_usb=False):
+        for device in devices:
+            is_usb = parent_usb or bool(device.get("rm")) or device.get("tran") == "usb"
+            yield device, is_usb
+            yield from LibraryService._flatten_block_devices(device.get("children") or [], is_usb)
+
+    @staticmethod
+    def _is_mounted_path(path):
+        try:
+            result = subprocess.run(
+                ["findmnt", "-rn", "--target", str(Path(path).resolve())],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return result.returncode == 0
+        except OSError:
+            return False
+
+    def drive_inventory(self):
+        """Return every USB volume, including locked and unmounted volumes."""
+        fields = "NAME,TYPE,MODEL,SERIAL,LABEL,UUID,SIZE,FSTYPE,MOUNTPOINTS,RM,TRAN"
+        try:
+            raw = subprocess.check_output(
+                ["lsblk", "--json", "--bytes", "--paths", "--output", fields],
+                text=True, stderr=subprocess.DEVNULL,
+            )
+            devices = json.loads(raw).get("blockdevices", [])
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            return []
+        settings = self.get_settings()
+        mappings = settings.get("drive_mappings") or {}
+        active = settings.get("active_drive_path", "")
+        supported = {"exfat", "vfat", "fat", "fat32", "ntfs", "ntfs3", "ext2", "ext3", "ext4", "hfsplus"}
+        volumes = []
+
+        def visit(device, parent=None, parent_usb=False):
+            is_usb = parent_usb or bool(device.get("rm")) or device.get("tran") == "usb"
+            if not is_usb:
+                return
+            children = device.get("children") or []
+            fstype = str(device.get("fstype") or "").lower()
+            if fstype or (device.get("type") in {"part", "crypt"} and not children):
+                points = device.get("mountpoints") or []
+                if isinstance(points, str):
+                    points = [points]
+                points = [str(Path(p).resolve()) for p in points if p]
+                path = next((p for p in points if self._allowed_export_root(Path(p))), "")
+                portable = self._portable_drive_info(path) if path else None
+                serial = str((parent or device).get("serial") or "").strip()
+                identity = (f'pc:{portable["drive_id"]}' if portable else
+                            f'uuid:{device.get("uuid")}' if device.get("uuid") else
+                            f'serial:{serial}:{Path(device.get("name") or "").name}' if serial else
+                            f'device:{device.get("name")}')
+                locked = fstype in {"bitlocker", "crypto_luks"}
+                usable = fstype in supported
+                writable = bool(path and Path(path).is_dir() and os.access(path, os.W_OK))
+                if locked:
+                    reason = "Locked BitLocker volume" if fstype == "bitlocker" else "Locked encrypted volume"
+                elif not fstype:
+                    reason = "No filesystem detected"
+                elif not usable:
+                    reason = f"Unsupported {device.get('fstype')} filesystem"
+                elif not path:
+                    reason = "Detected, waiting to mount"
+                elif not writable:
+                    reason = "Mounted read-only"
+                else:
+                    reason = "Ready"
+                label = device.get("label") or mappings.get(identity) or Path(device.get("name") or "USB drive").name
+                volumes.append({
+                    "id": identity, "device": device.get("name"), "parent_device": (parent or {}).get("name"),
+                    "label": label, "mapped_name": mappings.get(identity, ""), "uuid": device.get("uuid") or "",
+                    "serial": serial, "model": str((parent or device).get("model") or "").strip(),
+                    "filesystem": device.get("fstype") or "unknown", "size_bytes": int(device.get("size") or 0),
+                    "path": path, "mountpoints": points, "mounted": bool(path), "writable": writable,
+                    "supported": usable, "locked": locked, "status": reason,
+                    "selected": bool(path and path == active), "pulsecrate": portable,
+                })
+            for child in children:
+                visit(child, device if device.get("type") == "disk" else parent, is_usb)
+
+        for device in devices:
+            visit(device)
+        return sorted(volumes, key=lambda item: (not item["selected"], item["mapped_name"] or item["label"], item["device"]))
+
+    def map_drive(self, drive_id, name):
+        drive_id = str(drive_id or "").strip()
+        name = str(name or "").strip()
+        if not name:
+            raise ValueError("Enter a name for this drive")
+        inventory = {item["id"]: item for item in self.drive_inventory()}
+        if drive_id not in inventory:
+            raise ValueError("That USB drive is no longer connected")
+        settings = self.get_settings()
+        mappings = dict(settings.get("drive_mappings") or {})
+        mappings[drive_id] = name[:60]
+        self.update_settings({"drive_mappings": mappings})
+        return {**inventory[drive_id], "mapped_name": mappings[drive_id], "label": mappings[drive_id]}
+
+    def usb_drives(self):
+        """Return mounted removable/USB filesystems that the service can write to."""
+        found = []
+        for item in self.drive_inventory():
+            if not item["mounted"]:
+                continue
+            try:
+                usage = shutil.disk_usage(item["path"])
+            except OSError:
+                usage = None
+            found.append({**item, "free_bytes": usage.free if usage else 0})
+        return sorted(found, key=lambda item: (not item["writable"], item["label"].lower()))
+
+    def import_drive(self, source_path):
+        """Copy supported media from another mounted USB drive into the active library."""
+        requested = str(Path(str(source_path or "")).resolve())
+        drives = {str(Path(item["path"]).resolve()): item for item in self.usb_drives()}
+        source_drive = drives.get(requested)
+        if not source_drive:
+            raise ValueError("Select a mounted USB drive to import")
+        active_value = self.config.get("active_drive_path")
+        if not active_value:
+            raise ValueError("Choose an active PulseCrate USB library before importing a drive")
+        active = str(Path(active_value).resolve())
+        if requested == active:
+            raise ValueError("The active PulseCrate drive cannot be imported into itself")
+
+        root = Path(requested)
+        media = []
+        ignored_directories = {"system volume information", "$recycle.bin", ".trashes", ".spotlight-v100"}
+        for directory, names, filenames in os.walk(root, followlinks=False):
+            names[:] = [name for name in names if name.lower() not in ignored_directories]
+            base = Path(directory)
+            for filename in filenames:
+                path = base / filename
+                if path.suffix.lower() in ALL_EXTENSIONS and not path.is_symlink():
+                    media.append(path)
+        media.sort(key=lambda path: str(path).lower())
+
+        imported, duplicates, errors = [], [], []
+        for path in media:
+            relative = str(path.relative_to(root))
+            try:
+                with path.open("rb") as source:
+                    imported.append(self.import_file(path.name, source))
+            except DuplicateMediaError as exc:
+                duplicates.append({"file": relative, "track": exc.track})
+            except (OSError, ValueError) as exc:
+                errors.append({"file": relative, "error": str(exc)})
+        self.audit("drive.imported", None, {
+            "source": requested, "scanned": len(media), "imported": len(imported),
+            "duplicates": len(duplicates), "errors": len(errors),
+        })
+        return {
+            "source": requested, "tracks": imported, "duplicates": duplicates, "errors": errors,
+            "summary": {"scanned": len(media), "imported": len(imported),
+                        "duplicates": len(duplicates), "errors": len(errors)},
+        }
+
+    def usb_format_candidates(self):
+        """Return whole removable USB disks that may be safely offered for formatting."""
+        try:
+            raw = subprocess.check_output(
+                ["lsblk", "--json", "--bytes", "--paths", "--output",
+                 "NAME,TYPE,MODEL,LABEL,SIZE,RM,TRAN,MOUNTPOINTS"],
+                text=True, stderr=subprocess.DEVNULL,
+            )
+            devices = json.loads(raw).get("blockdevices", [])
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            return []
+        active = str(Path(self.config.get("active_drive_path") or "/nonexistent").resolve())
+        candidates = []
+        for device in devices:
+            if device.get("type") != "disk" or not (device.get("tran") == "usb" or device.get("rm")):
+                continue
+            mounts = []
+            for child, _ in self._flatten_block_devices([device], True):
+                points = child.get("mountpoints") or []
+                mounts.extend([points] if isinstance(points, str) else points)
+            mounts = [str(Path(point).resolve()) for point in mounts if point]
+            system_disk = any(point in {"/", "/boot", "/boot/efi"} for point in mounts)
+            is_active = any(active == point or active.startswith(point + os.sep) for point in mounts)
+            if system_disk:
+                continue
+            name = device.get("label") or str(device.get("model") or "").strip() or Path(device["name"]).name
+            candidates.append({
+                "device": device["name"], "name": name, "model": str(device.get("model") or "").strip(),
+                "size_bytes": int(device.get("size") or 0), "mountpoints": mounts,
+                "active": is_active, "can_format": not is_active,
+            })
+        return candidates
+
+    def format_usb_drive(self, device, confirmation, label="PULSECRATE"):
+        candidates = {item["device"]: item for item in self.usb_format_candidates()}
+        target = candidates.get(str(device))
+        if not target:
+            raise ValueError("The selected device is not an eligible removable USB disk")
+        if not target["can_format"]:
+            raise ValueError("The active PulseCrate library cannot be formatted")
+        if str(confirmation).strip() != target["name"]:
+            raise ValueError(f'Type "{target["name"]}" exactly to confirm formatting')
+        label = str(label or "PULSECRATE").strip().upper()
+        if not re.fullmatch(r"[A-Z0-9_-]{1,15}", label):
+            raise ValueError("Drive label must use 1 to 15 letters, numbers, underscores, or hyphens")
+        data_dir = self.config.get("data_dir") or str(Path(self.config["incoming_dir"]).parent)
+        format_dir = Path(data_dir) / "format-drive"
+        format_dir.mkdir(parents=True, exist_ok=True)
+        request_path = format_dir / "request.json"
+        result_path = format_dir / "result.json"
+        if request_path.exists():
+            raise ValueError("Another drive format is already running")
+        request_id = str(uuid.uuid4())
+        result_path.unlink(missing_ok=True)
+        temporary = request_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"request_id": request_id,
+                                         "device": target["device"], "label": label}) + "\n",
+                             encoding="utf-8")
+        temporary.replace(request_path)
+        self.audit("usb.format_queued", None, {"device": target["device"], "label": label})
+        return {"request_id": request_id, "stage": "formatting",
+                "device": target["device"], "label": label, "filesystem": "exFAT"}
+
+    def usb_format_status(self, request_id):
+        request_id = str(request_id or "").strip()
+        if not re.fullmatch(r"[0-9a-f-]{36}", request_id):
+            raise ValueError("Invalid format request")
+        data_dir = self.config.get("data_dir") or str(Path(self.config["incoming_dir"]).parent)
+        format_dir = Path(data_dir) / "format-drive"
+        result_path = format_dir / "result.json"
+        try:
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result = None
+        if result and result.get("request_id") == request_id:
+            return {**result, "stage": "complete" if result.get("success") else "failed"}
+        try:
+            request = json.loads((format_dir / "request.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            request = None
+        if request and request.get("request_id") == request_id:
+            return {"request_id": request_id, "stage": "formatting",
+                    "device": request.get("device"), "label": request.get("label")}
+        return {"request_id": request_id, "stage": "queued"}
+
+    def _portable_drive_info(self, root):
+        path = Path(root) / "PulseCrate" / ".pulsecrate" / "drive.json"
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            if value.get("format") != "pulsecrate-portable-drive" or not value.get("drive_id"):
+                return None
+            return {
+                "drive_id": str(value["drive_id"]),
+                "name": str(value.get("name") or Path(root).name),
+                "database_version": int(value.get("database_version", 1)),
+                "track_count": int(value.get("track_count", 0)),
+                "last_sync_at": value.get("last_sync_at"),
+                "origin_installation_id": value.get("origin_installation_id"),
+            }
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _installation_id(self):
+        data_dir = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent)
+        path = data_dir / "installation-id"
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            value = ""
+        if not re.fullmatch(r"[0-9a-f-]{36}", value):
+            value = str(uuid.uuid4())
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(value + "\n", encoding="utf-8")
+            temporary.replace(path)
+        return value
+
+    @staticmethod
+    def _volume_label(root):
+        try:
+            source = subprocess.check_output(
+                ["findmnt", "-n", "-o", "SOURCE", "--target", str(root)],
+                text=True, stderr=subprocess.DEVNULL,
+            ).strip()
+            label = subprocess.check_output(
+                ["blkid", "-s", "LABEL", "-o", "value", source],
+                text=True, stderr=subprocess.DEVNULL,
+            ).strip()
+            if label:
+                return label[:120]
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        return Path(root).name[:120]
+
+    def _write_portable_database(self, root, destination, tracks, copied, playlists):
+        metadata_dir = destination / ".pulsecrate"
+        metadata_dir.mkdir(parents=True, exist_ok=True)
+        descriptor_path = metadata_dir / "drive.json"
+        existing = self._portable_drive_info(root) or {}
+        drive_id = existing.get("drive_id") or str(uuid.uuid4())
+        drive_name = existing.get("name") or self._volume_label(root)
+        installation_id = self._installation_id()
+        synced_at = now()
+        database_path = metadata_dir / "drive.db"
+        portable = sqlite3.connect(database_path)
+        try:
+            portable.executescript("""
+                PRAGMA journal_mode=DELETE;
+                PRAGMA foreign_keys=ON;
+                CREATE TABLE IF NOT EXISTS drive_info (
+                    key TEXT PRIMARY KEY, value_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tracks (
+                    sha256 TEXT PRIMARY KEY,
+                    relative_path TEXT NOT NULL,
+                    original_name TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    album TEXT NOT NULL,
+                    year INTEGER,
+                    decade TEXT NOT NULL,
+                    genres_json TEXT NOT NULL,
+                    media_type TEXT NOT NULL,
+                    duration REAL NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    popularity_status TEXT NOT NULL,
+                    popularity_score INTEGER,
+                    popularity_all_time INTEGER,
+                    popularity_region TEXT NOT NULL,
+                    play_count INTEGER NOT NULL DEFAULT 0,
+                    first_played_at TEXT,
+                    last_played_at TEXT,
+                    source_updated_at TEXT,
+                    virtualdj_json TEXT NOT NULL DEFAULT '{}',
+                    present INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE IF NOT EXISTS playlists (
+                    name TEXT PRIMARY KEY, kind TEXT NOT NULL,
+                    paths_json TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sync_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    installation_id TEXT NOT NULL, synced_at TEXT NOT NULL,
+                    track_count INTEGER NOT NULL, copied_count INTEGER NOT NULL
+                );
+            """)
+            portable.execute("UPDATE tracks SET present=0")
+            for track in tracks:
+                source = Path(track["stored_path"])
+                group = "Music Videos" if track["media_type"] == "video" else "Music"
+                relative = str(Path(group) / (track["decade"] or "Unknown Year") / source.name)
+                portable.execute("""
+                    INSERT INTO tracks (
+                        sha256,relative_path,original_name,title,artist,album,year,decade,genres_json,
+                        media_type,duration,size_bytes,mime_type,popularity_status,popularity_score,
+                        popularity_all_time,popularity_region,play_count,first_played_at,last_played_at,
+                        source_updated_at,present
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)
+                    ON CONFLICT(sha256) DO UPDATE SET
+                        relative_path=excluded.relative_path, original_name=excluded.original_name,
+                        title=excluded.title, artist=excluded.artist, album=excluded.album,
+                        year=excluded.year, decade=excluded.decade, genres_json=excluded.genres_json,
+                        media_type=excluded.media_type, duration=excluded.duration,
+                        size_bytes=excluded.size_bytes, mime_type=excluded.mime_type,
+                        popularity_status=excluded.popularity_status,
+                        popularity_score=excluded.popularity_score,
+                        popularity_all_time=excluded.popularity_all_time,
+                        popularity_region=excluded.popularity_region,
+                        play_count=MAX(tracks.play_count,excluded.play_count),
+                        first_played_at=COALESCE(tracks.first_played_at,excluded.first_played_at),
+                        last_played_at=CASE WHEN tracks.last_played_at IS NULL OR excluded.last_played_at>tracks.last_played_at THEN excluded.last_played_at ELSE tracks.last_played_at END,
+                        source_updated_at=excluded.source_updated_at, present=1
+                """, (
+                    track["sha256"], relative, track["original_name"], track["title"], track["artist"],
+                    track["album"], track["year"], track["decade"], json.dumps(track["genres"]),
+                    track["media_type"], track["duration"], track["size_bytes"], track["mime_type"],
+                    track.get("popularity_status", "unknown"), track.get("popularity_score"),
+                    track.get("popularity_all_time"), track.get("popularity_region", "US / Canada"),
+                    track.get("play_count", 0), track.get("first_played_at"), track.get("last_played_at"),
+                    track.get("updated_at"),
+                ))
+            portable.execute("DELETE FROM playlists")
+            for genre, paths in playlists.items():
+                portable.execute(
+                    "INSERT INTO playlists(name,kind,paths_json,updated_at) VALUES (?,?,?,?)",
+                    (genre, "genre", json.dumps(paths), synced_at),
+                )
+            info = {
+                "format": "pulsecrate-portable-drive", "database_version": 1,
+                "drive_id": drive_id, "name": drive_name,
+                "origin_installation_id": existing.get("origin_installation_id") or installation_id,
+                "last_installation_id": installation_id, "last_sync_at": synced_at,
+                "track_count": len(tracks),
+            }
+            for key, value in info.items():
+                portable.execute(
+                    "INSERT INTO drive_info(key,value_json) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                    (key, json.dumps(value)),
+                )
+            portable.execute(
+                "INSERT INTO sync_history(installation_id,synced_at,track_count,copied_count) VALUES (?,?,?,?)",
+                (installation_id, synced_at, len(tracks), copied),
+            )
+            portable.commit()
+        finally:
+            portable.close()
+        temporary = descriptor_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(descriptor_path)
+        return info
+
+    def get_track(self, track_id):
+        row = self.db.execute("SELECT * FROM tracks WHERE id=?", (track_id,)).fetchone()
+        return track_dict(row) if row else None
+
+    def track_waveform(self, track_id):
+        track = self.get_track(track_id)
+        if not track:
+            raise KeyError(track_id)
+        path = Path(track["stored_path"])
+        if not path.is_file():
+            raise ValueError("Media file is not available")
+        return {"peaks": waveform_peaks(path, 6000), "duration": float(track.get("duration") or 0)}
+
+    def find_duplicate(self, sha256):
+        value = str(sha256 or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("Invalid SHA-256 value")
+        row = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (value,)).fetchone()
+        return self.get_track(row["id"]) if row else None
+
+    def analyze_existing_bpms(self):
+        """Backfill authoritative audio BPM values without blocking the web UI."""
+        if not self._bpm_scan_lock.acquire(blocking=False):
+            return
+        database = None
+        database_path = self.config.get("database")
+        if not database_path:
+            database_path = self.db.execute("PRAGMA database_list").fetchone()[2]
+        try:
+            database = connect(database_path)
+            rows = database.execute(
+                "SELECT id, stored_path FROM tracks WHERE analyzed_bpm IS NULL OR analyzed_bpm <= 0 ORDER BY id"
+            ).fetchall()
+            total = len(rows)
+            self._bpm_scan_status = {
+                "stage": "scanning" if total else "complete", "total": total,
+                "processed": 0, "detected": 0, "failed": 0,
+                "percent": 0 if total else 100, "current_file": "",
+                "message": "Scanning tracks without an analyzed BPM." if total else "Every track already has an analyzed BPM.",
+            }
+            for index, row in enumerate(rows, 1):
+                path = Path(row["stored_path"])
+                self._bpm_scan_status["current_file"] = path.name
+                self._bpm_scan_status["message"] = f"Analyzing {path.name}"
+                if not path.is_file():
+                    self._bpm_scan_status["failed"] += 1
+                    self._bpm_scan_status["processed"] = index
+                    self._bpm_scan_status["percent"] = round(index / total * 100)
+                    continue
+                try:
+                    bpm, confidence = detect_bpm(path)
+                except Exception:
+                    bpm, confidence = None, 0
+                if bpm is None:
+                    self._bpm_scan_status["failed"] += 1
+                    self._bpm_scan_status["processed"] = index
+                    self._bpm_scan_status["percent"] = round(index / total * 100)
+                    continue
+                database.execute(
+                    "UPDATE tracks SET bpm=?, analyzed_bpm=?, bpm_source='analyzed', "
+                    "bpm_confidence=?, updated_at=? WHERE id=?",
+                    (bpm, bpm, confidence, now(), row["id"]),
+                )
+                database.commit()
+                write_audio_tags(path, {"bpm": bpm})
+                self._bpm_scan_status["detected"] += 1
+                self._bpm_scan_status["processed"] = index
+                self._bpm_scan_status["percent"] = round(index / total * 100)
+            self._bpm_scan_status.update({
+                "stage": "complete", "percent": 100, "current_file": "",
+                "message": f"BPM scan complete. {self._bpm_scan_status['detected']} of {total} tracks updated.",
+            })
+        except Exception as exc:
+            self._bpm_scan_status.update({
+                "stage": "failed", "current_file": "",
+                "message": f"BPM scan stopped: {exc}",
+            })
+        finally:
+            if database is not None:
+                database.close()
+            self._bpm_scan_lock.release()
+
+    def start_bpm_scan(self):
+        """Start or safely retry the background BPM scan."""
+        if self._bpm_scan_lock.locked():
+            return self.bpm_scan_status()
+        self._bpm_scan_status.update({
+            "stage": "queued", "percent": 0, "current_file": "",
+            "message": "Automatic BPM scan is starting.",
+        })
+        threading.Thread(target=self.analyze_existing_bpms, daemon=True).start()
+        return self.bpm_scan_status()
+
+    def bpm_scan_status(self):
+        return dict(self._bpm_scan_status)
+
+    def analyze_existing_cues(self):
+        """Backfill cue suggestions and discover VirtualDJ hot cues."""
+        database_path = self.config.get("database") or self.db.execute("PRAGMA database_list").fetchone()[2]
+        database = connect(database_path)
+        try:
+            rows = database.execute(
+                "SELECT id, stored_path, duration, bpm, analyzed_cues_json, existing_cues_json "
+                "FROM tracks ORDER BY id"
+            ).fetchall()
+            for row in rows:
+                path = Path(row["stored_path"])
+                if not path.is_file():
+                    continue
+                analyzed = json.loads(row["analyzed_cues_json"] or "[]")
+                existing = read_cues(path)
+                if not analyzed:
+                    analyzed = detect_cues(path, row["duration"], row["bpm"])
+                current_existing = json.loads(row["existing_cues_json"] or "[]")
+                if analyzed or existing != current_existing:
+                    source = "existing" if existing else "analyzed"
+                    selected = existing or analyzed
+                    database.execute(
+                        "UPDATE tracks SET existing_cues_json=?, analyzed_cues_json=?, cues_json=?, "
+                        "cue_source=?, updated_at=? WHERE id=?",
+                        (json.dumps(existing), json.dumps(analyzed), json.dumps(selected), source, now(), row["id"]),
+                    )
+                    database.commit()
+        finally:
+            database.close()
+
+    def import_file(self, filename, source):
+        extension = Path(filename).suffix.lower()
+        if extension not in ALL_EXTENSIONS:
+            raise ValueError(f"Unsupported media type: {extension or 'none'}")
+        group = "Music Videos" if extension in VIDEO_EXTENSIONS else "Music"
+        incoming = Path(self.config["incoming_dir"]) / group
+        stored = safe_filename(Path(filename).stem) + extension
+        destination = incoming / stored
+        counter = 2
+        while destination.exists():
+            destination = incoming / f"{safe_filename(Path(filename).stem)} ({counter}){extension}"
+            counter += 1
+        digest = hashlib.sha256()
+        size = 0
+        with destination.open("wb") as output:
+            while True:
+                block = source.read(1024 * 1024)
+                if not block:
+                    break
+                size += len(block)
+                if size > 20 * 1024 * 1024 * 1024:
+                    destination.unlink(missing_ok=True)
+                    raise ValueError("File exceeds the 20 GB limit")
+                digest.update(block)
+                output.write(block)
+        existing = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (digest.hexdigest(),)).fetchone()
+        if existing:
+            destination.unlink(missing_ok=True)
+            raise DuplicateMediaError(self.get_track(existing["id"]))
+        metadata = inspect_media(destination)
+        embedded_genres = metadata["genres"]
+        genres = [genre for genre in embedded_genres if is_musical_genre(genre)]
+        decade = self.decade(metadata["year"])
+        try:
+            cursor = self.db.execute(
+                """INSERT INTO tracks
+                (original_name, stored_path, title, artist, album, year, decade, genres_json,
+                 embedded_genres_json, embedded_year,
+                 media_type, duration, bpm, bpm_source, bpm_confidence, embedded_bpm, analyzed_bpm,
+                 size_bytes, sha256, mime_type,
+                 analyzed_cues_json, cues_json, cue_source, imported_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    Path(filename).name, str(destination), metadata["title"], metadata["artist"],
+                    metadata["album"], metadata["year"], decade, json.dumps(genres), json.dumps(embedded_genres),
+                    metadata["year"],
+                    metadata["media_type"], metadata["duration"], metadata["bpm"],
+                    metadata["bpm_source"], metadata["bpm_confidence"], metadata["embedded_bpm"],
+                    metadata["analyzed_bpm"], size, digest.hexdigest(),
+                    mimetypes.guess_type(filename)[0] or "application/octet-stream",
+                    json.dumps(metadata.get("analyzed_cues", [])), json.dumps(metadata.get("analyzed_cues", [])),
+                    "analyzed", now(), now(),
+                ),
+            )
+            self.db.commit()
+        except sqlite3.IntegrityError:
+            destination.unlink(missing_ok=True)
+            existing = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (digest.hexdigest(),)).fetchone()
+            raise DuplicateMediaError(self.get_track(existing["id"]))
+        track = self.get_track(cursor.lastrowid)
+        # Audio analysis is authoritative. Persist the detected BPM to the
+        # media file immediately, while retaining embedded_bpm in the database
+        # so the original tag remains available for review and comparison.
+        if track.get("bpm") is not None:
+            write_audio_tags(track["stored_path"], {"bpm": track["bpm"]})
+        self._refresh_active_drive_descriptor()
+        if self.get_settings()["genre_mode"] != "off":
+            track = self.detect_genres(track["id"])
+        if self.get_settings()["popularity_mode"] == "automatic":
+            track = self.detect_popularity(track["id"])
+        return track
+
+    def detect_popularity(self, track_id):
+        track = self.get_track(track_id)
+        if not track:
+            raise KeyError(track_id)
+        settings = self.get_settings()
+        result = self.popularity_detector.detect(
+            track["artist"], track["title"], settings["popularity_threshold"], settings["popularity_region"]
+        )
+        self.db.execute(
+            "UPDATE tracks SET popularity_status=?, popularity_score=?, popularity_all_time=?, "
+            "popularity_confidence=?, popularity_region=?, popularity_sources_json=?, "
+            "popularity_checked_at=?, popularity_manual=0, updated_at=? WHERE id=?",
+            (result["status"], result["score"], result["all_time"], result["confidence"],
+             result["region"], json.dumps(result["sources"]), now(), now(), track_id),
+        )
+        self.db.commit()
+        self.audit("popularity.lookup", track_id, result)
+        updated = self.get_track(track_id)
+        updated["popularity_message"] = result.get("message", "")
+        return updated
+
+    def detect_genres(self, track_id):
+        track = self.get_track(track_id)
+        if not track:
+            raise KeyError(track_id)
+        result = self.genre_detector.detect(
+            track["artist"], track["title"], int(self.get_settings()["max_genres"]), track.get("year")
+        )
+        self.db.execute(
+            "UPDATE tracks SET suggested_genres_json=?, genre_lookup_source=?, genre_lookup_status=?, "
+            "genre_lookup_message=?, genre_lookup_at=?, suggested_year=?, year_confidence=?, "
+            "year_lookup_source=?, year_lookup_status=?, year_lookup_message=?, year_lookup_at=?, "
+            "lookup_evidence_json=?, matched_album=?, metadata_conflict=?, updated_at=? WHERE id=?",
+            (
+                json.dumps(result.get("genres", [])), result.get("source"), result.get("status", "unavailable"),
+                result.get("message"), now(), result.get("year"), int(result.get("year_confidence") or 0),
+                result.get("source"), result.get("status", "unavailable"), result.get("message"), now(),
+                json.dumps(result.get("candidates", [])), result.get("matched_album"),
+                1 if result.get("conflict") else 0, now(), track_id,
+            ),
+        )
+        self.db.commit()
+        self.audit("genre.lookup", track_id, result)
+        return self.get_track(track_id)
+
+    def update_track(self, track_id, values):
+        track = self.get_track(track_id)
+        if not track:
+            raise KeyError(track_id)
+        allowed = {}
+        if "cue_source" in values:
+            cue_source = str(values["cue_source"])
+            if cue_source not in {"existing", "analyzed"}:
+                raise ValueError("Cue choice must be existing or analyzed")
+            custom_cues = values.get("cues")
+            if custom_cues is not None:
+                if not isinstance(custom_cues, list) or len(custom_cues) > 32:
+                    raise ValueError("Cues must be a list of no more than 32 items")
+                duration = float(track.get("duration") or 0)
+                chosen = []
+                used_numbers = set()
+                for index, cue in enumerate(custom_cues):
+                    if not isinstance(cue, dict):
+                        raise ValueError("Each cue must be an object")
+                    name = str(cue.get("name") or f"Cue {index + 1}").strip()[:40]
+                    try:
+                        position = round(float(cue.get("position")), 3)
+                        number = int(cue.get("number", index + 1))
+                    except (TypeError, ValueError):
+                        raise ValueError("Cue number and position must be numeric")
+                    if position < 0 or (duration > 0 and position > duration):
+                        raise ValueError("Cue position must be within the song")
+                    if number < 1 or number > 99 or number in used_numbers:
+                        raise ValueError("Cue numbers must be unique values from 1 to 99")
+                    used_numbers.add(number)
+                    chosen.append({"name": name or f"Cue {number}", "position": position, "number": number})
+            elif cue_source == "analyzed":
+                requested = values.get("cue_types", ["Intro", "Mix In", "Outro"])
+                if not isinstance(requested, list):
+                    raise ValueError("Cue types must be a list")
+                allowed_types = {"Intro", "Mix In", "Outro"}
+                cue_types = {str(value) for value in requested}
+                if not cue_types or not cue_types.issubset(allowed_types):
+                    raise ValueError("Select at least one valid PulseCrate cue type")
+                chosen = [cue for cue in track["analyzed_cues"] if cue.get("name") in cue_types]
+            else:
+                chosen = track["existing_cues"]
+            if cue_source == "existing" and not chosen and custom_cues is None:
+                raise ValueError("This track has no existing cues to keep")
+            positions = values.get("cue_positions", {})
+            if positions:
+                if not isinstance(positions, dict):
+                    raise ValueError("Cue positions must be an object")
+                duration = float(track.get("duration") or 0)
+                adjusted = []
+                for cue in chosen:
+                    position = positions.get(str(cue.get("number")), cue.get("position"))
+                    try:
+                        position = round(float(position), 3)
+                    except (TypeError, ValueError):
+                        raise ValueError("Cue position must be a number")
+                    if position < 0 or (duration > 0 and position > duration):
+                        raise ValueError("Cue position must be within the song")
+                    adjusted.append({**cue, "position": position})
+                chosen = adjusted
+            allowed["cue_source"] = cue_source
+            allowed["cues_json"] = json.dumps(chosen)
+        for key in ("title", "artist", "album", "year", "bpm"):
+            if key in values:
+                allowed[key] = values[key]
+        if "bpm_source" in values:
+            source = str(values["bpm_source"])
+            if source not in {"analyzed", "embedded_selected", "embedded_fallback", "manual", "none"}:
+                raise ValueError("Invalid BPM source")
+            allowed["bpm_source"] = source
+            allowed["bpm_confidence"] = max(0, min(100, int(values.get("bpm_confidence", 0))))
+        if any(key in values for key in ("popularity_status", "popularity_score", "popularity_all_time")):
+            score = values.get("popularity_score", track.get("popularity_score"))
+            if score not in (None, ""):
+                score = max(0, min(100, int(score)))
+            all_time = values.get("popularity_all_time", track.get("popularity_all_time"))
+            if all_time not in (None, ""):
+                all_time = max(0, min(100, int(all_time)))
+            status = values.get("popularity_status")
+            if status not in (None, "popular", "not_popular", "unknown"):
+                raise ValueError("Popularity status must be Popular, Not Popular, or Unknown")
+            if status is not None:
+                allowed["popularity_status"] = status
+            allowed["popularity_score"] = score
+            allowed["popularity_all_time"] = all_time
+            allowed["popularity_manual"] = 1
+            allowed["popularity_checked_at"] = now()
+        if "popularity_approved" in values:
+            allowed["popularity_approved"] = 1 if values["popularity_approved"] else 0
+        if "genres" in values:
+            genres = []
+            for value in values["genres"]:
+                clean = str(value).strip()
+                if clean and is_musical_genre(clean) and clean.casefold() not in [g.casefold() for g in genres]:
+                    genres.append(clean)
+            if len(genres) > int(self.config.get("max_genres", 5)):
+                raise ValueError("Too many genres")
+            allowed["genres_json"] = json.dumps(genres)
+        if "approved" in values:
+            allowed["approved"] = 1 if values["approved"] else 0
+            allowed["approved_at"] = now() if values["approved"] else None
+            submitted_genres = json.loads(allowed.get("genres_json", "[]"))
+            settings = self.get_settings()
+            if (
+                values["approved"] and not submitted_genres
+                and settings["genre_mode"] == "apply_after_approval"
+                and not track.get("metadata_conflict")
+            ):
+                suggested = [
+                    item["name"] for item in track["suggested_genres"]
+                    if int(item.get("confidence", 0)) >= int(settings["genre_confidence"])
+                ]
+                existing = [genre for genre in track["genres"] if is_musical_genre(genre)]
+                if settings["existing_genres"] == "replace":
+                    chosen = suggested
+                elif settings["existing_genres"] == "preserve":
+                    chosen = existing
+                else:
+                    chosen = existing + suggested
+                deduped = []
+                for genre in chosen:
+                    if genre.casefold() not in [item.casefold() for item in deduped]:
+                        deduped.append(genre)
+                allowed["genres_json"] = json.dumps(deduped[:int(settings["max_genres"])])
+        if "year" in allowed:
+            allowed["year_confirmed"] = 1
+            allowed["year_confirmed_at"] = now()
+        if "year" in allowed and allowed["year"] not in (None, ""):
+            year = int(allowed["year"])
+            if year < 1000 or year > datetime.now(timezone.utc).year + 1:
+                raise ValueError("Release year must be a valid four-digit year")
+            allowed["year"] = year
+        if "year" in allowed:
+            allowed["decade"] = self.decade(allowed["year"])
+        if values.get("resolve_metadata_conflict"):
+            allowed["metadata_conflict"] = 0
+            allowed["genre_lookup_status"] = "found"
+            allowed["genre_lookup_message"] = "Catalogue conflict resolved manually."
+        allowed["updated_at"] = now()
+        assignments = ", ".join(f"{key}=?" for key in allowed)
+        self.db.execute(f"UPDATE tracks SET {assignments} WHERE id=?", [*allowed.values(), track_id])
+        self.db.commit()
+        updated = self.get_track(track_id)
+        if updated["approved"]:
+            updated = self.organize(updated)
+            write_audio_tags(updated["stored_path"], updated)
+            write_cues(updated["stored_path"], updated["cues"])
+        self.audit("track.updated", track_id, values)
+        return updated
+
+    def dashboard(self):
+        counts = self.db.execute(
+            "SELECT COUNT(*) tracks, SUM(CASE WHEN approved=0 THEN 1 ELSE 0 END) needs_review, "
+            "SUM(CASE WHEN approved=1 AND stored_path LIKE ? THEN 1 ELSE 0 END) organized FROM tracks",
+            (str(Path(self.config["library_dir"])) + "%",),
+        ).fetchone()
+        current = {
+            "tracks": int(counts["tracks"] or 0),
+            "needs_review": int(counts["needs_review"] or 0),
+            "organized": int(counts["organized"] or 0),
+        }
+        previous = self.db.execute(
+            "SELECT tracks, needs_review, organized FROM dashboard_snapshots ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        delta = {key: current[key] - int(previous[key] if previous else 0) for key in current}
+        points = [dict(row) for row in self.db.execute(
+            "SELECT tracks, needs_review, organized, created_at FROM dashboard_snapshots "
+            "ORDER BY id DESC LIMIT 12"
+        )][::-1]
+        if not points or any(points[-1][key] != current[key] for key in current):
+            self.db.execute(
+                "INSERT INTO dashboard_snapshots(tracks, needs_review, organized, created_at) VALUES (?, ?, ?, ?)",
+                (*current.values(), now()),
+            )
+            self.db.commit()
+            points.append({**current, "created_at": now()})
+        return {"current": current, "delta": delta, "trend": points[-12:]}
+
+    def update_popularity(self, track_id, values):
+        values = dict(values)
+        values["popularity_approved"] = bool(values.pop("approved", True))
+        updated = self.update_track(track_id, values)
+        if updated["approved"] and updated["popularity_approved"]:
+            write_audio_tags(updated["stored_path"], updated)
+        self.audit("popularity.updated", track_id, values)
+        return self.get_track(track_id)
+
+    def rename_track(self, track_id, requested_name):
+        track = self.get_track(track_id)
+        if not track:
+            raise KeyError(track_id)
+        source = Path(track["stored_path"])
+        if not source.is_file():
+            raise ValueError("The media file is missing and cannot be renamed")
+        requested_name = Path(str(requested_name or "").strip()).name
+        requested_stem = Path(requested_name).stem if Path(requested_name).suffix else requested_name
+        clean_stem = safe_filename(requested_stem)
+        if not clean_stem or clean_stem == "Untitled" and requested_stem.strip() != "Untitled":
+            raise ValueError("Enter a valid filename")
+        destination = source.with_name(clean_stem + source.suffix.lower())
+        if destination != source and destination.exists():
+            raise ValueError(f"A file named {destination.name} already exists in this folder")
+        old_name = source.name
+        if destination != source:
+            source.rename(destination)
+        self.db.execute(
+            "UPDATE tracks SET original_name=?, stored_path=?, updated_at=? WHERE id=?",
+            (destination.name, str(destination), now(), track_id),
+        )
+        self.db.commit()
+        self.audit("track.renamed", track_id, {"from": old_name, "to": destination.name})
+        return self.get_track(track_id)
+
+    def delete_track(self, track_id):
+        track = self.get_track(track_id)
+        if not track:
+            raise KeyError(track_id)
+        path = Path(track["stored_path"])
+        details = {
+            "title": track["title"],
+            "artist": track["artist"],
+            "filename": path.name,
+            "sha256": track["sha256"],
+        }
+        if path.exists():
+            if not path.is_file():
+                raise ValueError("The stored media path is not a regular file")
+            path.unlink()
+        self.audit("track.deleted", track_id, details)
+        self.db.execute("DELETE FROM tracks WHERE id=?", (track_id,))
+        self.db.commit()
+        return details
+
+    def organize(self, track):
+        source = Path(track["stored_path"])
+        group = "Music Videos" if track["media_type"] == "video" else "Music"
+        decade = track["decade"] or "Unknown Year"
+        name = safe_filename(f"{track['artist']} - {track['title']}") + source.suffix.lower()
+        target_dir = Path(self.config["library_dir"]) / group / decade
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / name
+        counter = 2
+        while target.exists() and target.resolve() != source.resolve():
+            target = target_dir / f"{safe_filename(track['artist'] + ' - ' + track['title'])} ({counter}){source.suffix.lower()}"
+            counter += 1
+        if source.resolve() != target.resolve():
+            shutil.move(str(source), target)
+            self.db.execute("UPDATE tracks SET stored_path=?, updated_at=? WHERE id=?", (str(target), now(), track["id"]))
+            self.db.commit()
+        return self.get_track(track["id"])
+
+    def export(self, root):
+        root = Path(root or self.get_settings().get("usb_export_path", "")).resolve()
+        if not self._allowed_export_root(root):
+            raise ValueError("Export destination must be a mounted drive under /media, /mnt, or /run/media")
+        if not root.is_dir():
+            raise ValueError("The selected USB drive is not connected or mounted")
+        if not os.access(root, os.W_OK):
+            raise ValueError("PulseCrate does not have write permission for the selected USB drive")
+        destination = root / "PulseCrate"
+        destination.mkdir(parents=True, exist_ok=True)
+        tracks = self.list_tracks(status="approved")
+        copied = 0
+        playlists = {}
+        manifest = []
+        for track in tracks:
+            source = Path(track["stored_path"])
+            group = "Music Videos" if track["media_type"] == "video" else "Music"
+            relative = Path(group) / (track["decade"] or "Unknown Year") / source.name
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists() or target.stat().st_size != source.stat().st_size:
+                shutil.copy2(source, target)
+                copied += 1
+            vdj_path = "../" + relative.as_posix()
+            for genre in track["genres"]:
+                playlists.setdefault(genre, []).append(vdj_path)
+            manifest.append({"id": track["id"], "path": relative.as_posix(), "sha256": track["sha256"], "genres": track["genres"]})
+        playlist_dir = destination / "Playlists" / "Genres"
+        playlist_dir.mkdir(parents=True, exist_ok=True)
+        for genre, paths in playlists.items():
+            (playlist_dir / f"{safe_filename(genre)}.m3u8").write_text("#EXTM3U\n" + "\n".join(paths) + "\n", encoding="utf-8")
+        (destination / "pulsecrate-library.json").write_text(json.dumps({"version": 1, "exported_at": now(), "tracks": manifest}, indent=2), encoding="utf-8")
+        drive = self._write_portable_database(root, destination, tracks, copied, playlists)
+        self.audit("export.completed", None, {"destination": str(destination), "tracks": len(tracks), "copied": copied})
+        return {"destination": str(destination), "tracks": len(tracks), "copied": copied, "genre_playlists": len(playlists), "drive": drive}
+
+    def audit(self, action, track_id, details):
+        self.db.execute(
+            "INSERT INTO audit_log(action, track_id, details_json, created_at) VALUES (?, ?, ?, ?)",
+            (action, track_id, json.dumps(details), now()),
+        )
+        self.db.commit()
+
+    @staticmethod
+    def decade(year):
+        if not year:
+            return "Unknown Year"
+        year = int(year)
+        return f"{year // 10 * 10}s"
