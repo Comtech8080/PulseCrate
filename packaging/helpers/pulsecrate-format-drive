@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+device=${1:-}
+label=${2:-PULSECRATE}
+
+case "$device" in /dev/*) ;; *) echo "Invalid block device" >&2; exit 2;; esac
+[ -b "$device" ] || { echo "Block device not found" >&2; exit 2; }
+[ "$(lsblk -dnro TYPE "$device")" = "disk" ] || { echo "Only whole disks can be formatted" >&2; exit 2; }
+transport=$(lsblk -dnro TRAN "$device" | tr -d ' ')
+removable=$(lsblk -dnro RM "$device" | tr -d ' ')
+[ "$transport" = "usb" ] || [ "$removable" = "1" ] || { echo "Device is not removable USB storage" >&2; exit 2; }
+
+if lsblk -nrpo MOUNTPOINTS "$device" | grep -Eq '(^|[[:space:]])/(boot(/efi)?|)($|[[:space:]])'; then
+    echo "Refusing to format a system disk" >&2
+    exit 2
+fi
+
+case "$label" in *[!A-Za-z0-9_-]*|'') echo "Label may contain only letters, numbers, underscores and hyphens" >&2; exit 2;; esac
+[ "${#label}" -le 15 ] || { echo "Label must be 15 characters or fewer" >&2; exit 2; }
+
+lsblk -lnpo NAME,TYPE "$device" | while read -r child child_type; do
+    if [ "$child_type" = "part" ]; then
+        umount "$child" 2>/dev/null || true
+    fi
+done
+wipefs --all --force "$device"
+parted --script "$device" mklabel gpt
+parted --script "$device" mkpart primary 1MiB 100%
+partprobe "$device"
+udevadm settle
+sleep 1
+partition=$(lsblk -lnpo NAME,TYPE "$device" | awk '$2=="part" {print $1; exit}')
+[ -n "$partition" ] || { echo "The new partition was not detected" >&2; exit 3; }
+mkfs.exfat -n "$label" "$partition"
+udevadm settle
+echo "$partition"
