@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+action=${1:-mount}
+device=${2:-}
+mount_root=/mnt/pulsecrate-drives
+
+case "$device" in
+    /dev/*) ;;
+    *) exit 0 ;;
+esac
+
+if [ "$action" = unmount ]; then
+    target=$(findmnt -rn -S "$device" -o TARGET 2>/dev/null | head -n 1 || true)
+    if [ -n "$target" ]; then
+        umount "$target" 2>/dev/null || umount -l "$target" 2>/dev/null || true
+        rmdir "$target" 2>/dev/null || true
+    fi
+    exit 0
+fi
+
+[ -b "$device" ] || exit 0
+if ! lsblk -srn -o TRAN "$device" 2>/dev/null | grep -qx 'usb'; then
+    logger -t pulsecrate "Skipped $device because it is not attached through USB"
+    exit 0
+fi
+
+filesystem=$(blkid -s TYPE -o value "$device" 2>/dev/null || true)
+uuid=$(blkid -s UUID -o value "$device" 2>/dev/null || true)
+[ -n "$uuid" ] || {
+    logger -t pulsecrate "Skipped $device because it has no filesystem UUID"
+    exit 0
+}
+case "$filesystem" in
+    ntfs|exfat|vfat|ext4) ;;
+    BitLocker)
+        logger -t pulsecrate "Cannot mount $device because it is protected by BitLocker"
+        exit 0
+        ;;
+    *)
+        logger -t pulsecrate "Skipped $device because filesystem ${filesystem:-unknown} is not supported"
+        exit 0
+        ;;
+esac
+
+target="$mount_root/$uuid"
+mkdir -p "$target"
+if mountpoint -q "$target"; then
+    logger -t pulsecrate "$device is already mounted at $target"
+    exit 0
+fi
+
+uid=$(id -u pulsecrate)
+gid=$(id -g pulsecrate)
+common="nodev,nosuid,noexec,noatime"
+case "$filesystem" in
+    ntfs)
+        mount -t ntfs3 -o "$common,uid=$uid,gid=$gid,umask=0022" "$device" "$target"
+        ;;
+    exfat|vfat)
+        mount -t "$filesystem" -o "$common,uid=$uid,gid=$gid,umask=0022" "$device" "$target"
+        ;;
+    ext4)
+        mount -t ext4 -o "$common" "$device" "$target"
+        chgrp pulsecrate "$target"
+        chmod g+rwx "$target"
+        ;;
+esac
+
+logger -t pulsecrate "Mounted USB drive $device at $target ($filesystem)"
