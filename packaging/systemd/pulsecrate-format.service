@@ -1,0 +1,13 @@
+[Unit]
+Description=Format a USB drive requested by PulseCrate
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/pulsecrate/pulsecrate-format-worker
+User=root
+Group=root
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pulsecrate /dev /run -/mnt/pulsecrate-drives
+PrivateDevices=false
