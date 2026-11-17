@@ -1,26 +1,40 @@
 # PulseCrate
 
-PulseCrate is a self-hosted DJ music and video library manager for portable USB drives and VirtualDJ-compatible music metadata.
+PulseCrate is a self-hosted DJ music and video library manager for local-network use and directly attached USB drives, with VirtualDJ-compatible metadata.
 
-## Source recovery status
+## Source tree
 
-The v1.2.35 installed Debian package has been recovered into a development source bundle, with Python application code, browser assets, SQL migrations, systemd/udev definitions and the Debian maintainer scripts. A new `scripts/build-deb.sh` workflow was tested locally: the resulting package reproduces all 44 files from the original package by SHA-256.
+This repository contains the **recovered PulseCrate v1.2.35 application source**, reconstructed from the installed Debian package rather than an original development checkout. The recovery includes:
 
-**The recovered source tree is not yet committed to this GitHub repository.** To import it, extract the `PulseCrate-1.2.35-development-source.zip` bundle supplied in the project conversation and upload its **contents**, preserving the top-level directories. Do not upload personal music, runtime databases or secrets.
+- `src/pulsecrate/`: Python backend, library management, tag and cue analysis, integrations
+- `web/`: browser UI, styles and JavaScript
+- `migrations/`: SQLite database migration files
+- `config/`: default configuration
+- `packaging/debian/`: package metadata and maintainer scripts
+- `packaging/systemd/` and `packaging/udev/`: service and device rules
+- `packaging/helpers/`: USB, update and formatting utilities
+- `scripts/`: validation and Debian build scripts
+- `VERSION`: version used for new packages
 
-## Build after importing source
+## Build
 
-On Debian or Ubuntu:
+On Ubuntu or Debian with `python3`, `dpkg-deb`, and optionally Node.js for syntax validation:
 
 ```bash
-./scripts/check-source.sh
-./scripts/build-deb.sh
+bash scripts/check-source.sh
+bash scripts/build-deb.sh
 ```
 
-Output: `dist/pulsecrate_<VERSION>_all.deb`.
+The output is `dist/pulsecrate_1.2.35_all.deb`. To create future packages, update `VERSION` and repeat validation and build.
 
-Edit `VERSION` and test on a disposable machine before releasing. The package's post-install script migrates the database, restarts services, and attempts USB mounts.
+A GitHub Actions workflow at `.github/workflows/build-deb.yml` checks source and creates a downloadable Debian build artifact on supported changes or manual dispatch. This workflow still needs to complete a run in GitHub before it can be considered CI-verified.
 
-## Project areas
+## Deploy carefully
 
-Music management, BPM analysis, cue points, genre and year metadata, VirtualDJ integration, direct-drive media storage, web playback and Debian package upgrades.
+**Do not install an untested rebuilt package directly on a production music server.** Maintainer scripts can restart services, mount external disks and perform database migrations. First back up the SQLite database and configuration, verify disk mappings and test on a disposable Ubuntu system.
+
+## Provenance
+
+The source was recovered from `pulsecrate_1.2.35_all.deb`. The local reconstructed package was checked to contain the same 44 installed files by SHA-256. Live end-to-end application function and GitHub-runner build verification have not been completed.
+
+Do not commit music, videos, runtime data, databases, tokens or secrets.
