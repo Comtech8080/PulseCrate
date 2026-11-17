@@ -1,0 +1,76 @@
+#!/bin/sh
+set -eu
+
+update_dir=/var/lib/pulsecrate/updates
+package_file="$update_dir/pulsecrate-update.deb"
+request_file="$update_dir/install.request"
+status_file="$update_dir/status.json"
+log_file="$update_dir/install.log"
+
+write_status() {
+    stage=$1
+    message=$2
+    version=${3:-}
+    python3 - "$status_file.tmp" "$stage" "$message" "$version" <<'PY'
+import json, sys
+from datetime import datetime, timezone
+path, stage, message, version = sys.argv[1:]
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({
+        "stage": stage,
+        "message": message,
+        "candidate_version": version or None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }, handle)
+PY
+    mv "$status_file.tmp" "$status_file"
+    chown pulsecrate:pulsecrate "$status_file"
+    chmod 0640 "$status_file"
+}
+
+mode=$(python3 - "$request_file" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8")).get("mode", "upgrade"))
+except Exception:
+    print("upgrade")
+PY
+)
+rm -f "$request_file"
+if [ ! -f "$package_file" ]; then
+    write_status failed "The staged package is missing."
+    exit 1
+fi
+
+package_name=$(dpkg-deb --field "$package_file" Package 2>/dev/null || true)
+candidate_version=$(dpkg-deb --field "$package_file" Version 2>/dev/null || true)
+installed_version=$(dpkg-query -W -f='${Version}' pulsecrate 2>/dev/null || printf '0')
+if [ "$package_name" != pulsecrate ] || [ -z "$candidate_version" ]; then
+    write_status failed "Package validation failed."
+    exit 1
+fi
+if [ "$mode" != restore ] && ! dpkg --compare-versions "$candidate_version" gt "$installed_version"; then
+    write_status failed "The package must be newer than the installed version." "$candidate_version"
+    exit 1
+fi
+
+write_status installing "Installing PulseCrate $candidate_version. The web interface will reconnect automatically." "$candidate_version"
+install_options="-y"
+if [ "$mode" = restore ]; then
+    install_options="-y --allow-downgrades --allow-change-held-packages"
+    backup_dir="$update_dir/restore-backups"
+    mkdir -p "$backup_dir"
+    backup_stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    tar -czf "$backup_dir/before-${installed_version}-to-${candidate_version}-${backup_stamp}.tar.gz" \
+        /var/lib/pulsecrate/pulsecrate.db /var/lib/pulsecrate/runtime-settings.json \
+        /etc/pulsecrate/config.json 2>/dev/null || true
+    chown -R pulsecrate:pulsecrate "$backup_dir"
+    chmod 0750 "$backup_dir"
+fi
+if DEBIAN_FRONTEND=noninteractive apt-get install $install_options "$package_file" >"$log_file" 2>&1; then
+    write_status complete "PulseCrate $candidate_version was installed successfully." "$candidate_version"
+    rm -f "$package_file"
+else
+    write_status failed "The upgrade failed. Review the Package Manager log; application data was preserved." "$candidate_version"
+    exit 1
+fi
