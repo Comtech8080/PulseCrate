@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+import grp
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+work = Path("/var/lib/pulsecrate/format-drive")
+request_path = work / "request.json"
+result_path = work / "result.json"
+request_id = ""
+try:
+    request = json.loads(request_path.read_text(encoding="utf-8"))
+    request_id = str(request.get("request_id") or "")
+    device = str(request.get("device") or "")
+    label = str(request.get("label") or "")
+    if not request_id or not device.startswith("/dev/"):
+        raise ValueError("Invalid format request")
+    process = subprocess.run(
+        ["/usr/lib/pulsecrate/pulsecrate-format-drive", device, label],
+        capture_output=True, text=True, timeout=900,
+    )
+    result = {"request_id": request_id, "device": device, "label": label,
+              "success": process.returncode == 0,
+              "partition": process.stdout.strip() if process.returncode == 0 else "",
+              "error": process.stderr.strip() if process.returncode else "",
+              "completed_at": int(time.time())}
+except Exception as exc:
+    result = {"request_id": request_id, "success": False, "partition": "",
+              "error": str(exc), "completed_at": int(time.time())}
+
+temporary = result_path.with_suffix(".tmp")
+temporary.write_text(json.dumps(result) + "\n", encoding="utf-8")
+os.chown(temporary, 0, grp.getgrnam("pulsecrate").gr_gid)
+os.chmod(temporary, 0o640)
+temporary.replace(result_path)
+request_path.unlink(missing_ok=True)
