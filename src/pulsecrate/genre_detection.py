@@ -1,0 +1,298 @@
+import json
+import re
+import unicodedata
+from difflib import SequenceMatcher
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+INVALID_GENRES = {
+    "audio", "clean", "explicit", "karaoke", "live", "music", "music video",
+    "oldies", "remix", "single", "top 40", "unknown", "video",
+}
+VERSION_WORDS = {
+    "album", "clean", "dirty", "edit", "explicit", "extended", "hd", "lyric",
+    "mix", "music", "official", "original", "radio", "single", "video",
+}
+
+
+def normalize_label(value):
+    return re.sub(r"\s+", " ", str(value or "").strip())
+
+
+def _fold(value):
+    value = unicodedata.normalize("NFKD", normalize_label(value))
+    value = value.encode("ascii", "ignore").decode().casefold().replace("&", " and ")
+    return re.sub(r"[^a-z0-9]+", " ", value).strip()
+
+
+def _people(value):
+    return [
+        normalize_label(item)
+        for item in re.split(r"\s+(?:ft\.?|feat\.?|featuring|with|x)\s+|,\s*|&", normalize_label(value), flags=re.I)
+        if normalize_label(item)
+    ]
+
+
+def clean_artist(value):
+    people = _people(value)
+    return people[0] if people else ""
+
+
+def featured_artists(value):
+    return _people(value)[1:]
+
+
+def clean_title(value):
+    value = normalize_label(value)
+    previous = None
+    while previous != value:
+        previous, value = value, re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", value)
+    return normalize_label(value)
+
+
+def _base_title(value):
+    value = clean_title(value)
+    value = re.sub(r"\s*[\(\[].*?[\)\]]", " ", value)
+    words = [word for word in _fold(value).split() if word not in VERSION_WORDS]
+    return " ".join(words)
+
+
+def _similarity(left, right):
+    left, right = _fold(left), _fold(right)
+    if not left or not right:
+        return 0
+    if left == right:
+        return 1
+    left_tokens, right_tokens = set(left.split()), set(right.split())
+    token_score = len(left_tokens & right_tokens) / max(len(left_tokens), len(right_tokens))
+    return max(token_score, SequenceMatcher(None, left, right).ratio())
+
+
+def _year(value):
+    match = re.match(r"((?:19|20)\d{2})", normalize_label(value))
+    return int(match.group(1)) if match else None
+
+
+def is_musical_genre(value):
+    clean = normalize_label(value)
+    folded = clean.casefold().replace("’", "'")
+    if not clean or folded in INVALID_GENRES:
+        return False
+    if re.fullmatch(r"(?:19|20)?\d0'?s", folded):
+        return False
+    if re.fullmatch(r"(?:19|20)\d{2}", folded):
+        return False
+    return True
+
+
+class MusicBrainzGenreDetector:
+    source = "MusicBrainz + Apple Music catalogue"
+
+    def __init__(self, timeout=12, opener=urlopen):
+        self.timeout = timeout
+        self.opener = opener
+
+    def _request(self, url):
+        request = Request(url, headers={
+            "Accept": "application/json",
+            "User-Agent": "PulseCrate/0.7.0 (self-hosted media manager)",
+        })
+        with self.opener(request, timeout=self.timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def _get(self, path, params):
+        return self._request(
+            "https://musicbrainz.org/ws/2/" + path + "?"
+            + urlencode({**params, "fmt": "json"})
+        )
+
+    def _get_itunes(self, artist, title):
+        return self._request("https://itunes.apple.com/search?" + urlencode({
+            "term": f"{artist} {title}", "media": "music", "entity": "song", "limit": 25,
+        }))
+
+    def _get_itunes_artist(self, artist_id):
+        if not artist_id:
+            return {}
+        return self._request("https://itunes.apple.com/lookup?" + urlencode({"id": artist_id}))
+
+    @staticmethod
+    def _candidate_score(artist, title, collaborators, candidate_artist, candidate_title):
+        artist_score = _similarity(artist, clean_artist(candidate_artist))
+        title_score = _similarity(_base_title(title), _base_title(candidate_title))
+        candidate_people = " ".join(_people(candidate_artist) + _people(candidate_title))
+        candidate_people_folded = _fold(candidate_people)
+        collaborator_score = (
+            sum(
+                _fold(person) in candidate_people_folded
+                or any(_similarity(person, token) >= .82 for token in _people(candidate_people))
+                for person in collaborators
+            )
+            / len(collaborators)
+            if collaborators else 1
+        )
+        score = round(40 * artist_score + 50 * title_score + 10 * collaborator_score)
+        if artist_score < .82 or title_score < .80:
+            return 0
+        if collaborators and collaborator_score == 0:
+            score = min(score, 74)
+        return score
+
+    @staticmethod
+    def _split_genre(value):
+        return [
+            normalize_label(item)
+            for item in re.split(r"\s*(?:/|;|,)\s*", normalize_label(value))
+            if is_musical_genre(item)
+        ]
+
+    def detect(self, artist, title, max_genres=5, preferred_year=None):
+        original_artist = normalize_label(artist)
+        collaborators = featured_artists(original_artist)
+        artist = clean_artist(original_artist)
+        title = clean_title(title)
+        if not artist or not title or artist.casefold() == "unknown artist":
+            return {
+                "status": "not_found", "source": self.source, "genres": [],
+                "year": None, "year_confidence": 0,
+                "message": "Artist and title are required for online lookup.",
+            }
+
+        provider_errors, candidates = [], []
+        query = f'recording:"{title.replace(chr(34), "")}" AND artist:"{artist.replace(chr(34), "")}"'
+        try:
+            data = self._get("recording/", {"query": query, "limit": 10})
+            for recording in data.get("recordings") or []:
+                credit = " ".join(
+                    item.get("name", "") for item in recording.get("artist-credit") or []
+                    if isinstance(item, dict)
+                )
+                score = self._candidate_score(
+                    artist, title, collaborators, credit, recording.get("title")
+                )
+                if not score:
+                    continue
+                candidates.append({
+                    "provider": "MusicBrainz", "score": score,
+                    "artist": credit, "title": recording.get("title"),
+                    "album": "", "year": _year(recording.get("first-release-date")),
+                    "genres": [
+                        normalize_label(tag.get("name")).title()
+                        for tag in recording.get("tags") or []
+                        if is_musical_genre(tag.get("name"))
+                    ],
+                })
+        except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+            provider_errors.append(f"MusicBrainz {type(exc).__name__}")
+
+        apple_artist_genres = {}
+        try:
+            itunes = self._get_itunes(artist, title)
+            for item in itunes.get("results") or []:
+                score = self._candidate_score(
+                    artist, title, collaborators, item.get("artistName"), item.get("trackName")
+                )
+                if not score:
+                    continue
+                artist_id = item.get("artistId")
+                if artist_id not in apple_artist_genres:
+                    try:
+                        artist_data = self._get_itunes_artist(artist_id)
+                        artist_row = next(
+                            (row for row in artist_data.get("results") or [] if row.get("wrapperType") == "artist"),
+                            {},
+                        )
+                        apple_artist_genres[artist_id] = self._split_genre(
+                            artist_row.get("primaryGenreName")
+                        )
+                    except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+                        apple_artist_genres[artist_id] = []
+                candidates.append({
+                    "provider": "Apple catalogue", "score": score,
+                    "artist": item.get("artistName"), "title": item.get("trackName"),
+                    "album": item.get("collectionName") or "",
+                    "year": _year(item.get("releaseDate")),
+                    "genres": self._split_genre(item.get("primaryGenreName")),
+                    "artist_genres": apple_artist_genres.get(artist_id, []),
+                })
+        except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+            provider_errors.append(f"Apple catalogue {type(exc).__name__}")
+
+        candidates.sort(key=lambda item: item["score"], reverse=True)
+        reliable = [item for item in candidates if item["score"] >= 80]
+        if not reliable:
+            status = "unavailable" if len(provider_errors) == 2 else "not_found"
+            detail = f" Provider status: {'; '.join(provider_errors)}." if provider_errors else ""
+            return {
+                "status": status, "source": self.source, "genres": [],
+                "year": None, "year_confidence": 0,
+                "message": f"No reliable catalogue match was found for {artist} – {title}.{detail}",
+            }
+
+        best = reliable[0]
+        close = [item for item in reliable if item["score"] >= best["score"] - 5]
+        years = sorted({item["year"] for item in close if item.get("year")})
+        conflict = len(years) > 1
+        preferred_year_used = False
+        try:
+            preferred_year = int(preferred_year) if preferred_year else None
+        except (TypeError, ValueError):
+            preferred_year = None
+        # A catalogue often lists the same song with different artist credits,
+        # title punctuation, album names, or version suffixes. If the year
+        # already stored in the file is one of the reliable candidate years,
+        # use that candidate instead of forcing a conflict review.
+        if conflict and preferred_year in years:
+            preferred = [item for item in close if item.get("year") == preferred_year]
+            if preferred:
+                close = preferred
+                best = preferred[0]
+                years = [preferred_year]
+                conflict = False
+                preferred_year_used = True
+        genre_weights = {}
+        for item in close:
+            for genre in item.get("artist_genres", []):
+                genre_weights.setdefault(genre.casefold(), {"name": genre, "weight": 0, "artist": True})
+                genre_weights[genre.casefold()]["weight"] += item["score"] * .8
+            for genre in item.get("genres", []):
+                genre_weights.setdefault(genre.casefold(), {"name": genre, "weight": 0, "artist": False})
+                genre_weights[genre.casefold()]["weight"] += item["score"]
+
+        ranked = sorted(genre_weights.values(), key=lambda item: (-item["weight"], item["name"]))
+        broad = next((item for item in ranked if item.get("artist")), None)
+        primary_key = broad["name"].casefold() if broad else (ranked[0]["name"].casefold() if ranked else "")
+        ordered = ([broad] if broad else []) + [item for item in ranked if item["name"].casefold() != primary_key]
+        genres = []
+        for index, item in enumerate(ordered[:max_genres]):
+            confidence = min(94, round(best["score"] * (.90 if index == 0 else .80)))
+            if len({candidate["provider"] for candidate in close}) == 1:
+                confidence = min(confidence, 89)
+            if conflict:
+                confidence = min(confidence, 69)
+            genres.append({
+                "name": item["name"], "confidence": confidence,
+                "role": "primary" if index == 0 else "additional",
+            })
+
+        matched_year = None if conflict else (years[0] if years else best.get("year"))
+        year_confidence = 0 if not matched_year else min(94, best["score"] - (0 if len(close) > 1 else 5))
+        status = "review_required" if conflict else "found"
+        providers = sorted({item["provider"] for item in close})
+        album = normalize_label(best.get("album"))
+        match_detail = f"{best['artist']} – {best['title']}"
+        if album:
+            match_detail += f" on {album}"
+        message = f"Matched {match_detail} using {' and '.join(providers)}."
+        if preferred_year_used:
+            message += f" Used the file's matching release year ({preferred_year})."
+        if conflict:
+            message += f" Conflicting release years ({', '.join(map(str, years))}) require manual review."
+        return {
+            "status": status, "source": self.source, "genres": genres,
+            "year": matched_year, "year_confidence": year_confidence,
+            "message": message, "matched_album": album,
+            "candidates": close[:5], "conflict": conflict,
+        }
