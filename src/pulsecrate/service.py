@@ -137,6 +137,7 @@ class LibraryService:
             work.mkdir(parents=True, exist_ok=False)
             command = ["yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--max-filesize", "20G",
                        "--socket-timeout", "30", "--progress-template", "download:%(progress._percent_str)s",
+                       "--extractor-args", "youtube:player_client=android",
                        "--output", str(work / "%(title).180B [%(id)s].%(ext)s")]
             if media_type == "audio":
                 command += ["--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"]
