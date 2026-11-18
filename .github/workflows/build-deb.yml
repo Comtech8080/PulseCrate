@@ -36,7 +36,7 @@ jobs:
       - name: Require complete source tree
         run: |
           for path in src/pulsecrate/server.py web/index.html migrations packaging/debian/control; do
-            test -f "$path" || { echo "::error::Missing $path. Import the recovered source bundle first."; exit 1; }
+            test -e "$path" || { echo "::error::Missing $path. Import the recovered source bundle first."; exit 1; }
           done
       - name: Validate code
         run: bash scripts/check-source.sh
