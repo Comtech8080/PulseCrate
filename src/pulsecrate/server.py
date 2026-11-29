@@ -196,6 +196,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response({"error": "Track not found"}, 404)
             except ValueError as exc:
                 return self.json_response({"error": str(exc)}, 400)
+        if parsed.path == "/api/updates":
+            with self.app.lock:
+                updates = self.app.service.available_updates(__version__)
+            return self.json_response({"installed_version": __version__, "updates": updates})
         return self.serve_static(parsed.path)
 
     def do_POST(self):
@@ -279,6 +283,11 @@ class Handler(BaseHTTPRequestHandler):
                 with self.app.lock:
                     result = self.app.service.request_package_restore(version, __version__)
                 return self.json_response(result, 202)
+            if parsed.path == "/api/updates/download":
+                version = self.read_json().get("version", "")
+                with self.app.lock:
+                    result = self.app.service.download_release_update(version, __version__)
+                return self.json_response(result, 201)
             if parsed.path == "/api/settings":
                 values = self.read_json()
                 requested_port = values.get("http_port")

@@ -453,6 +453,50 @@ class LibraryService:
         self.audit("package.restore_requested", None, {"from": installed_version, "to": version})
         return {**result, "installed_version": installed_version}
 
+    def _update_client(self):
+        if getattr(self, "_update_client_instance", None) is None:
+            from .updates import UpdateClient
+            self._update_client_instance = UpdateClient()
+        return self._update_client_instance
+
+    @staticmethod
+    def _version_key(value):
+        match = re.match(r"(\d+(?:\.\d+)*)(.*)$", str(value or "").strip().lstrip("vV"))
+        numbers = tuple(int(part) for part in (match.group(1).split(".") if match else []))
+        suffix = (match.group(2) or "") if match else ""
+        return (numbers, suffix)
+
+    def _version_newer(self, candidate, installed):
+        numbers_a, suffix_a = self._version_key(candidate)
+        numbers_b, suffix_b = self._version_key(installed)
+        if numbers_a != numbers_b:
+            return numbers_a > numbers_b
+        if suffix_a == suffix_b:
+            return False
+        if not suffix_a:
+            return True
+        if not suffix_b:
+            return False
+        return suffix_a > suffix_b
+
+    def available_updates(self, installed_version):
+        rows = self._update_client().releases()
+        for row in rows:
+            row["installed"] = row["version"] == installed_version
+            row["newer"] = self._version_newer(row["version"], installed_version)
+        return rows
+
+    def download_release_update(self, version, installed_version):
+        version = str(version or "").strip()
+        match = next((row for row in self._update_client().releases() if row["version"] == version), None)
+        if not match:
+            raise ValueError("That update is no longer available from the repository")
+        response = self._update_client().open_asset(match["asset_url"])
+        try:
+            return self.stage_package(f"pulsecrate_{version}.deb", response, installed_version)
+        finally:
+            response.close()
+
     def list_tracks(self, query="", decade="", media_type="", status=""):
         sql = "SELECT * FROM tracks WHERE 1=1"
         args = []

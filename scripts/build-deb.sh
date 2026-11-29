@@ -8,6 +8,13 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 install -d "$STAGE/DEBIAN" "$STAGE/usr/lib/pulsecrate/pulsecrate" "$STAGE/usr/share/pulsecrate/web" "$STAGE/usr/share/pulsecrate/migrations" "$STAGE/usr/share/doc/pulsecrate" "$STAGE/lib/systemd/system" "$STAGE/lib/udev/rules.d" "$STAGE/etc/pulsecrate"
 cp -a "$ROOT/src/pulsecrate/." "$STAGE/usr/lib/pulsecrate/pulsecrate/"
+python3 - "$STAGE/usr/lib/pulsecrate/pulsecrate/__init__.py" "$VERSION" <<'PY'
+import re, sys
+path, version = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+text = re.sub(r'__version__\s*=\s*"[^"]*"', '__version__ = "{}"'.format(version), text)
+open(path, "w", encoding="utf-8").write(text)
+PY
 find "$STAGE/usr/lib/pulsecrate/pulsecrate" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$STAGE/usr/lib/pulsecrate/pulsecrate" -type f -name "*.pyc" -delete
 cp -a "$ROOT/web/." "$STAGE/usr/share/pulsecrate/web/"
