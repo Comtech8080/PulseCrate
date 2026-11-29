@@ -544,7 +544,7 @@ class LibraryService:
         if result["popularity_region"] in {"Canada", "US/Canada", "USA / Canada"}:
             result["popularity_region"] = "US / Canada"
         if result["popularity_mode"] not in {"automatic", "manual"}:
-            result["popularity_mode"] = "manual"
+            result["popularity_mode"] = "automatic"
         self.config.update(result)
         return result
 
