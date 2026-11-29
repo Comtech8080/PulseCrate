@@ -34,6 +34,7 @@ class App:
         self.lock = threading.RLock()
         threading.Thread(target=self.charts.refresh_if_due, daemon=True).start()
         self.service.start_bpm_scan()
+        self.service.start_popularity_scan()
         threading.Thread(target=self.service.analyze_existing_cues, daemon=True).start()
 
 
@@ -107,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response(self.app.service.dashboard())
         if parsed.path == "/api/bpm-scan":
             return self.json_response(self.app.service.bpm_scan_status())
+        if parsed.path == "/api/popularity-scan":
+            return self.json_response(self.app.service.popularity_scan_status())
         if parsed.path == "/api/charts":
             result = self.app.charts.get()
             if result.get("refreshing"):
@@ -209,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.handle_upload()
             if parsed.path == "/api/bpm-scan":
                 return self.json_response(self.app.service.start_bpm_scan(), 202)
+            if parsed.path == "/api/popularity-scan":
+                return self.json_response(self.app.service.start_popularity_scan(), 202)
             if parsed.path == "/api/upload/preflight":
                 values = self.read_json()
                 with self.app.lock:

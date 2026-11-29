@@ -53,6 +53,12 @@ class LibraryService:
         self._migration_status = {"stage": "idle", "message": "No library migration is running."}
         self._youtube_lock = threading.Lock()
         self._youtube_jobs = {}
+        self._popularity_scan_lock = threading.Lock()
+        self._popularity_scan_status = {
+            "stage": "idle", "total": 0, "processed": 0, "checked": 0, "failed": 0,
+            "percent": 0, "current_file": "",
+            "message": "Waiting for the automatic popularity scan.",
+        }
         self._refresh_active_drive_descriptor()
 
     @staticmethod
@@ -537,6 +543,8 @@ class LibraryService:
             result[row["key"]] = json.loads(row["value_json"])
         if result["popularity_region"] in {"Canada", "US/Canada", "USA / Canada"}:
             result["popularity_region"] = "US / Canada"
+        if result["popularity_mode"] not in {"automatic", "manual"}:
+            result["popularity_mode"] = "manual"
         self.config.update(result)
         return result
 
@@ -1109,6 +1117,82 @@ class LibraryService:
 
     def bpm_scan_status(self):
         return dict(self._bpm_scan_status)
+
+    def analyze_existing_popularity(self):
+        """Backfill online popularity for tracks that have never been checked."""
+        if not self._popularity_scan_lock.acquire(blocking=False):
+            return
+        database = None
+        try:
+            settings = self.get_settings()
+            if settings["popularity_mode"] != "automatic":
+                self._popularity_scan_status.update({
+                    "stage": "idle", "total": 0, "processed": 0, "checked": 0, "failed": 0,
+                    "percent": 0, "current_file": "",
+                    "message": "Popularity is set to manual only.",
+                })
+                return
+            threshold = settings["popularity_threshold"]
+            region = settings["popularity_region"]
+            database_path = self.config.get("database")
+            if not database_path:
+                database_path = self.db.execute("PRAGMA database_list").fetchone()[2]
+            database = connect(database_path)
+            rows = database.execute(
+                "SELECT id, title, artist FROM tracks WHERE popularity_checked_at IS NULL ORDER BY id"
+            ).fetchall()
+            total = len(rows)
+            self._popularity_scan_status = {
+                "stage": "scanning" if total else "complete", "total": total,
+                "processed": 0, "checked": 0, "failed": 0,
+                "percent": 0 if total else 100, "current_file": "",
+                "message": "Scanning tracks without a popularity check." if total else "Every track already has a popularity check.",
+            }
+            for index, row in enumerate(rows, 1):
+                self._popularity_scan_status["current_file"] = f"{row['title']} - {row['artist']}"
+                self._popularity_scan_status["message"] = f"Checking popularity for {row['title']}"
+                try:
+                    result = self.popularity_detector.detect(row["artist"], row["title"], threshold, region)
+                    database.execute(
+                        "UPDATE tracks SET popularity_status=?, popularity_score=?, popularity_all_time=?, "
+                        "popularity_confidence=?, popularity_region=?, popularity_sources_json=?, "
+                        "popularity_checked_at=?, popularity_manual=0, updated_at=? WHERE id=?",
+                        (result["status"], result["score"], result["all_time"], result["confidence"],
+                         result["region"], json.dumps(result["sources"]), now(), now(), row["id"]),
+                    )
+                    database.commit()
+                    self._popularity_scan_status["checked"] += 1
+                except Exception:
+                    self._popularity_scan_status["failed"] += 1
+                self._popularity_scan_status["processed"] = index
+                self._popularity_scan_status["percent"] = round(index / total * 100)
+            self._popularity_scan_status.update({
+                "stage": "complete", "percent": 100, "current_file": "",
+                "message": f"Popularity scan complete. {self._popularity_scan_status['checked']} of {total} tracks checked.",
+            })
+        except Exception as exc:
+            self._popularity_scan_status.update({
+                "stage": "failed", "current_file": "",
+                "message": f"Popularity scan stopped: {exc}",
+            })
+        finally:
+            if database is not None:
+                database.close()
+            self._popularity_scan_lock.release()
+
+    def start_popularity_scan(self):
+        """Start or safely retry the background popularity scan."""
+        if self._popularity_scan_lock.locked():
+            return self.popularity_scan_status()
+        self._popularity_scan_status.update({
+            "stage": "queued", "percent": 0, "current_file": "",
+            "message": "Automatic popularity scan is starting.",
+        })
+        threading.Thread(target=self.analyze_existing_popularity, daemon=True).start()
+        return self.popularity_scan_status()
+
+    def popularity_scan_status(self):
+        return dict(self._popularity_scan_status)
 
     def analyze_existing_cues(self):
         """Backfill cue suggestions and discover VirtualDJ hot cues."""

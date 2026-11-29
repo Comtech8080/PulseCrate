@@ -9,7 +9,7 @@
   "secondary_genre_confidence": 70,
   "max_genres": 5,
   "existing_genres": "merge"
-  ,"popularity_mode": "require_approval"
+  ,"popularity_mode": "automatic"
   ,"popularity_threshold": 70
   ,"popularity_region": "US / Canada"
 }
