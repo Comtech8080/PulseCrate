@@ -1042,6 +1042,42 @@ class LibraryService:
         row = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (value,)).fetchone()
         return self.get_track(row["id"]) if row else None
 
+    def chart_links(self):
+        rows = self.db.execute(
+            "SELECT cl.chart, cl.title, cl.artist, cl.track_id, "
+            "t.title AS track_title, t.artist AS track_artist "
+            "FROM chart_links cl LEFT JOIN tracks t ON t.id = cl.track_id "
+            "ORDER BY cl.id DESC"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def link_chart_track(self, chart, title, artist, track_id):
+        track = self.get_track(track_id)
+        if not track:
+            raise KeyError(track_id)
+        chart = str(chart or "").strip()
+        title = str(title or "").strip()
+        artist = str(artist or "").strip()
+        if not chart or not title:
+            raise ValueError("Select a chart entry to link")
+        self.db.execute(
+            "INSERT INTO chart_links(chart, title, artist, track_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(chart, title, artist) DO UPDATE SET track_id=excluded.track_id, created_at=excluded.created_at",
+            (chart, title, artist, int(track_id), now()),
+        )
+        self.db.commit()
+        self.audit("chart.linked", int(track_id), {"chart": chart, "title": title, "artist": artist})
+        return self.chart_links()
+
+    def unlink_chart_track(self, chart, title, artist):
+        self.db.execute(
+            "DELETE FROM chart_links WHERE chart=? AND title=? AND artist=?",
+            (str(chart or "").strip(), str(title or "").strip(), str(artist or "").strip()),
+        )
+        self.db.commit()
+        return self.chart_links()
+
     def analyze_existing_bpms(self):
         """Backfill authoritative audio BPM values without blocking the web UI."""
         if not self._bpm_scan_lock.acquire(blocking=False):

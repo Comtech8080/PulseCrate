@@ -1,0 +1,9 @@
+CREATE TABLE IF NOT EXISTS chart_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chart TEXT NOT NULL,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(chart, title, artist)
+);

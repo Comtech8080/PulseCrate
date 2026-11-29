@@ -115,6 +115,9 @@ class Handler(BaseHTTPRequestHandler):
             if result.get("refreshing"):
                 threading.Thread(target=self.app.charts.refresh_if_due, daemon=True).start()
             return self.json_response(result)
+        if parsed.path == "/api/chart-links":
+            with self.app.lock:
+                return self.json_response(self.app.service.chart_links())
         if parsed.path == "/api/spotify/status":
             settings = self.app.service.get_settings()
             return self.json_response(self.app.spotify.status(
@@ -230,6 +233,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response({"results": self.app.service.search_youtube(values.get("query", ""))})
             if parsed.path == "/api/charts/refresh":
                 return self.json_response(self.app.charts.refresh())
+            if parsed.path == "/api/chart-links":
+                values = self.read_json()
+                with self.app.lock:
+                    result = self.app.service.link_chart_track(
+                        values.get("chart", ""), values.get("title", ""),
+                        values.get("artist", ""), values.get("track_id"),
+                    )
+                return self.json_response(result)
+            if parsed.path == "/api/chart-links/unlink":
+                values = self.read_json()
+                with self.app.lock:
+                    result = self.app.service.unlink_chart_track(
+                        values.get("chart", ""), values.get("title", ""), values.get("artist", "")
+                    )
+                return self.json_response(result)
             if parsed.path == "/api/spotify/disconnect":
                 self.app.spotify.disconnect()
                 return self.json_response({"connected": False})
