@@ -27,7 +27,8 @@ class ChartTableParser(HTMLParser):
         self.tables = []
 
     def handle_starttag(self, tag, attrs):
-        if tag in {"h1", "h2", "h3", "h4", "h5"}:
+        classes = dict(attrs).get("class") or ""
+        if tag in {"h1", "h2", "h3", "h4", "h5"} or (tag == "div" and "listtitle" in classes):
             self.heading_tag = tag
             self.heading_parts = []
         elif tag == "table":
@@ -239,7 +240,6 @@ class ChartService:
                     "latin": genre_charts["latin"], "indian": genre_charts["indian"],
                     "latin_requested": latin_requested, "indian_requested": indian_requested,
                     "general": general, "wedding": wedding,
-                    "corporate": general, "birthday": general,
                 },
                 "sources": {
                     **{
@@ -256,8 +256,6 @@ class ChartService:
                     "indian_requested": {"name": "Deezer Indian popularity chart (request proxy)", "url": self.INDIAN_URL},
                     "general": {"name": self.REQUEST_SOURCE, "url": self.REQUEST_SOURCE_URL},
                     "wedding": {"name": self.REQUEST_SOURCE, "url": self.REQUEST_SOURCE_URL},
-                    "corporate": {"name": f"{self.REQUEST_SOURCE} all-event chart", "url": self.REQUEST_SOURCE_URL},
-                    "birthday": {"name": f"{self.REQUEST_SOURCE} all-event chart", "url": self.REQUEST_SOURCE_URL},
                 },
             }
             self.path.parent.mkdir(parents=True, exist_ok=True)

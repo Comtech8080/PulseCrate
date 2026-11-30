@@ -129,6 +129,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json_response(self.spotify_tracks())
             except ValueError as exc:
                 return self.json_response({"error": str(exc)}, 400)
+        if parsed.path == "/api/spotify/playlists":
+            try:
+                settings = self.app.service.get_settings()
+                with self.app.lock:
+                    return self.json_response(self.app.spotify.playlists(settings.get("spotify_client_id", "")))
+            except ValueError as exc:
+                return self.json_response({"error": str(exc)}, 400)
+        match = re.fullmatch(r"/api/spotify/playlists/([^/]+)/tracks", parsed.path)
+        if match:
+            try:
+                settings = self.app.service.get_settings()
+                with self.app.lock:
+                    return self.json_response(self.app.spotify.playlist_tracks(settings.get("spotify_client_id", ""), match.group(1)))
+            except ValueError as exc:
+                return self.json_response({"error": str(exc)}, 400)
         if parsed.path == "/api/spotify/login":
             try:
                 settings = self.app.service.get_settings()

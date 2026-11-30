@@ -14,6 +14,7 @@ class SpotifyService:
     AUTH_URL = "https://accounts.spotify.com/authorize"
     TOKEN_URL = "https://accounts.spotify.com/api/token"
     TRACKS_URL = "https://api.spotify.com/v1/me/tracks"
+    PLAYLISTS_URL = "https://api.spotify.com/v1/me/playlists"
 
     def __init__(self, data_dir, opener=urlopen):
         self.path = Path(data_dir) / "spotify.json"
@@ -53,7 +54,7 @@ class SpotifyService:
             "client_id": client_id,
             "response_type": "code",
             "redirect_uri": redirect_uri,
-            "scope": "user-library-read",
+            "scope": "user-library-read playlist-read-private playlist-read-collaborative",
             "state": state,
             "code_challenge_method": "S256",
             "code_challenge": challenge,
@@ -108,31 +109,77 @@ class SpotifyService:
         self._write(value)
         return value["access_token"]
 
+    def _get_json(self, url, token):
+        request = Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "PulseCrate/1.2"})
+        with self.opener(request, timeout=20) as response:
+            return json.loads(response.read())
+
+    @staticmethod
+    def _track_dict(item):
+        track = item.get("track") or item
+        album = track.get("album") or {}
+        return {
+            "spotify_id": track.get("id"),
+            "title": track.get("name") or "Unknown track",
+            "artist": ", ".join(a.get("name", "") for a in track.get("artists", []) if a.get("name")),
+            "album": album.get("name") or "",
+            "year": str(album.get("release_date") or "")[:4],
+            "duration_ms": int(track.get("duration_ms") or 0),
+            "explicit": bool(track.get("explicit")),
+            "added_at": item.get("added_at"),
+            "image": (album.get("images") or [{}])[-1].get("url", ""),
+            "url": (track.get("external_urls") or {}).get("spotify", ""),
+        }
+
     def saved_tracks(self, client_id):
         token = self._access_token(client_id)
         url = self.TRACKS_URL + "?limit=50&offset=0"
         tracks = []
         while url:
-            request = Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "PulseCrate/1.2"})
             try:
-                with self.opener(request, timeout=20) as response:
-                    page = json.loads(response.read())
+                page = self._get_json(url, token)
             except HTTPError as exc:
                 raise ValueError("Spotify saved songs could not be loaded") from exc
             for item in page.get("items", []):
-                track = item.get("track") or {}
-                album = track.get("album") or {}
-                tracks.append({
-                    "spotify_id": track.get("id"),
-                    "title": track.get("name") or "Unknown track",
-                    "artist": ", ".join(a.get("name", "") for a in track.get("artists", []) if a.get("name")),
-                    "album": album.get("name") or "",
-                    "year": str(album.get("release_date") or "")[:4],
-                    "duration_ms": int(track.get("duration_ms") or 0),
-                    "explicit": bool(track.get("explicit")),
-                    "added_at": item.get("added_at"),
-                    "image": (album.get("images") or [{}])[-1].get("url", ""),
-                    "url": (track.get("external_urls") or {}).get("spotify", ""),
+                tracks.append(self._track_dict(item))
+            url = page.get("next")
+        return tracks
+
+    def playlists(self, client_id):
+        token = self._access_token(client_id)
+        url = self.PLAYLISTS_URL + "?limit=50&offset=0"
+        playlists = []
+        while url:
+            try:
+                page = self._get_json(url, token)
+            except HTTPError as exc:
+                raise ValueError("Spotify playlists could not be loaded") from exc
+            for item in page.get("items", []):
+                if not item or not item.get("id"):
+                    continue
+                images = item.get("images") or []
+                playlists.append({
+                    "id": item.get("id"),
+                    "name": item.get("name") or "Untitled playlist",
+                    "description": str(item.get("description") or "")[:300],
+                    "track_count": int((item.get("tracks") or {}).get("total") or 0),
+                    "image": images[0].get("url") if images else "",
+                    "owner": str((item.get("owner") or {}).get("display_name") or ""),
                 })
+            url = page.get("next")
+        return playlists
+
+    def playlist_tracks(self, client_id, playlist_id):
+        token = self._access_token(client_id)
+        url = f"https://api.spotify.com/v1/playlists/{playlist_id}/tracks?limit=100&offset=0"
+        tracks = []
+        while url:
+            try:
+                page = self._get_json(url, token)
+            except HTTPError as exc:
+                raise ValueError("Spotify playlist could not be loaded") from exc
+            for item in page.get("items", []):
+                if item.get("track"):
+                    tracks.append(self._track_dict(item))
             url = page.get("next")
         return tracks

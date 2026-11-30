@@ -104,13 +104,13 @@
     </section>
     <section id="charts-page" class="charts-page" hidden>
       <div class="charts-heading"><div><small>DAILY MUSIC INTELLIGENCE</small><h2>Charts &amp; Requests</h2><p id="charts-updated">Waiting for the first chart refresh.</p></div><button type="button" id="refresh-charts">↻ Refresh now</button></div>
-      <div class="chart-tabs" id="chart-tabs"><span id="chart-year-tabs"></span><button data-chart="top100">Top 100 now</button><button data-chart="latin">Latin Top 100</button><button data-chart="latin_requested">Latin Most Requested</button><button data-chart="indian">Indian Top 100</button><button data-chart="indian_requested">Indian Most Requested</button><button data-chart="general">Most requested</button><button data-chart="wedding">Weddings</button><button data-chart="corporate">Corporate</button><button data-chart="birthday">Birthdays &amp; private parties</button></div>
+      <div class="chart-tabs" id="chart-tabs"><span id="chart-year-tabs"></span><button data-chart="top100">Top 100 now</button><button data-chart="latin">Latin Top 100</button><button data-chart="latin_requested">Latin Most Requested</button><button data-chart="indian">Indian Top 100</button><button data-chart="indian_requested">Indian Most Requested</button><button data-chart="general">Most requested</button><button data-chart="wedding">Weddings</button></div>
       <div id="chart-source" class="chart-source"></div>
       <div class="chart-table"><div class="chart-row chart-header"><b>#</b><b>Track</b><b>Artist</b><b>Status and actions</b></div><div id="chart-list"></div></div>
     </section>
     <section id="spotify-page" class="spotify-page" hidden>
-      <div class="charts-heading"><div><small>YOUR SPOTIFY ACCOUNT</small><h2>Saved songs</h2><p id="spotify-summary">Connect Spotify to display your saved tracks.</p></div><div class="spotify-heading-actions"><button type="button" id="spotify-connect">Connect Spotify</button><button type="button" id="refresh-spotify">↻ Refresh</button></div></div>
-      <div class="spotify-tools"><input id="spotify-search" placeholder="Search saved songs"><label><input type="checkbox" id="spotify-missing-only"> Missing from library only</label></div>
+      <div class="charts-heading"><div><small>YOUR SPOTIFY ACCOUNT</small><h2 id="spotify-heading">Saved songs</h2><p id="spotify-summary">Connect Spotify to display your playlists and saved songs.</p></div><div class="spotify-heading-actions"><select id="spotify-playlist" aria-label="Spotify playlist" hidden><option value="saved">Saved songs</option></select><button type="button" id="spotify-connect">Connect Spotify</button><button type="button" id="refresh-spotify">↻ Refresh</button></div></div>
+      <div class="spotify-tools"><input id="spotify-search" placeholder="Search tracks"><label><input type="checkbox" id="spotify-missing-only"> Missing from library only</label></div>
       <div class="spotify-table"><div class="spotify-row spotify-header"><b>Track</b><b>Artist</b><b>Album</b><b>Saved</b><b>Status and actions</b></div><div id="spotify-list"><div class="empty">Connect Spotify in Settings to load saved songs.</div></div></div>
     </section>
     <input type="file" id="catalogue-import-file" accept="audio/*,video/*" hidden>
@@ -142,7 +142,7 @@
         <button type="button" data-settings-tab="server"><b>Server</b><small>Web interface access</small></button>
         <button type="button" data-settings-tab="metadata"><b>Metadata</b><small>Genre detection rules</small></button>
         <button type="button" data-settings-tab="popularity"><b>Popularity</b><small>Online popularity checks</small></button>
-        <button type="button" data-settings-tab="spotify"><b>Spotify</b><small>Saved songs connection</small></button>
+        <button type="button" data-settings-tab="spotify"><b>Spotify</b><small>Playlists & saved songs</small></button>
       </nav>
       <div class="settings-content">
         <section class="settings-panel selected" data-settings-panel="storage">
@@ -167,14 +167,14 @@
           <div class="settings-grid"><label>Mode<select id="popularity-mode"><option value="automatic">Automatic</option><option value="manual">Manual only</option></select></label><label>Popular score threshold<input id="popularity-threshold" value="70" min="0" max="100" type="number"></label><label>Preferred region<input id="popularity-region-setting" value="US / Canada" readonly></label></div><div class="popularity-scan"><span id="popularity-scan-status">Popularity scan idle.</span><button type="button" id="scan-popularity">Scan all tracks now</button></div>
         </section>
         <section class="settings-panel" data-settings-panel="spotify" hidden>
-          <div class="settings-section-heading"><span class="settings-icon spotify-settings-icon">●</span><div><h3>Connect Spotify</h3><p>A short one-time setup gives PulseCrate read-only access to your saved songs.</p></div></div>
+          <div class="settings-section-heading"><span class="settings-icon spotify-settings-icon">●</span><div><h3>Connect Spotify</h3><p>A short one-time setup gives PulseCrate read-only access to your playlists and saved songs.</p></div></div>
           <ol class="spotify-setup-steps">
             <li><span>1</span><div><b>Create a Spotify app</b><small>Open the Spotify Developer Dashboard, sign in, choose Create app, and name it PulseCrate.</small><a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener" class="spotify-dashboard-link">Open Spotify Developer Dashboard ↗</a></div></li>
             <li><span>2</span><div><b>Add this Redirect URI</b><small>Copy this exact address into the Redirect URIs field in the Spotify app.</small><div class="copy-field"><input id="spotify-redirect-uri" readonly><button type="button" id="copy-spotify-redirect">Copy</button></div></div></li>
             <li><span>3</span><div><b>Paste the Client ID</b><small>Copy the Client ID shown in Spotify. A client secret is not required.</small><input id="spotify-client-id" autocomplete="off" placeholder="Paste Spotify Client ID"></div></li>
           </ol>
           <div class="settings-tools"><button type="button" class="primary" id="connect-spotify-settings">Save and sign in to Spotify</button><button type="button" id="disconnect-spotify">Disconnect</button></div>
-          <div class="settings-note"><b id="spotify-settings-status">Not connected</b><span>PulseCrate requests only permission to read your saved songs. Your Spotify password is never stored.</span></div>
+          <div class="settings-note"><b id="spotify-settings-status">Not connected</b><span>PulseCrate requests permission to read your playlists and saved songs. Your Spotify password is never stored.</span></div>
         </section>
       </div>
     </div>
