@@ -225,7 +225,9 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/youtube/import":
                 values = self.read_json()
                 result = self.app.service.start_youtube_download(
-                    values.get("url", ""), values.get("media_type", "video"), values.get("quality", "1080p")
+                    values.get("url", ""), values.get("media_type", "video"), values.get("quality", "1080p"),
+                    values.get("title", ""), values.get("artist", ""), values.get("genre", ""),
+                    values.get("audio_quality", ""),
                 )
                 return self.json_response(result, 202)
             if parsed.path == "/api/youtube/search":

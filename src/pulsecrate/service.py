@@ -84,12 +84,18 @@ class LibraryService:
             current = self._youtube_jobs.get(job_id, {})
             self._youtube_jobs[job_id] = {**current, **values, "updated_at": now()}
 
-    def start_youtube_download(self, url, media_type="video", quality="1080p"):
+    def start_youtube_download(self, url, media_type="video", quality="1080p", title=None, artist=None, genre=None, audio_quality=None):
         url = self._youtube_url(url)
         if media_type not in {"audio", "video"}:
             raise ValueError("Choose Audio or Video")
         if quality not in {"best", "1080p", "720p", "480p"}:
             raise ValueError("Choose a supported video quality")
+        audio_quality = str(audio_quality or "").strip()
+        if audio_quality and audio_quality not in {"320", "256", "192", "128"}:
+            raise ValueError("Choose a supported MP3 quality")
+        title = str(title or "").strip()[:300] or None
+        artist = str(artist or "").strip()[:200] or None
+        genre = str(genre or "").strip()[:200] or None
         with self._youtube_lock:
             if any(job.get("stage") in {"queued", "downloading", "processing"} for job in self._youtube_jobs.values()):
                 raise ValueError("Another YouTube import is already running")
@@ -97,10 +103,11 @@ class LibraryService:
             self._youtube_jobs[job_id] = {
                 "job_id": job_id, "stage": "queued", "percent": 0,
                 "message": "YouTube import queued.", "media_type": media_type,
-                "quality": quality, "created_at": now(), "updated_at": now(),
+                "quality": quality, "audio_quality": audio_quality or "320",
+                "created_at": now(), "updated_at": now(),
             }
         threading.Thread(target=self._run_youtube_download,
-                         args=(job_id, url, media_type, quality), daemon=True).start()
+                         args=(job_id, url, media_type, quality, title, artist, genre, audio_quality), daemon=True).start()
         return self.youtube_download_status(job_id)
 
     def search_youtube(self, query, limit=10):
@@ -137,7 +144,7 @@ class LibraryService:
             })
         return rows
 
-    def _run_youtube_download(self, job_id, url, media_type, quality):
+    def _run_youtube_download(self, job_id, url, media_type, quality, title=None, artist=None, genre=None, audio_quality=None):
         work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "youtube" / job_id
         try:
             work.mkdir(parents=True, exist_ok=False)
@@ -146,7 +153,7 @@ class LibraryService:
                        "--extractor-args", "youtube:player_client=android",
                        "--output", str(work / "%(title).180B [%(id)s].%(ext)s")]
             if media_type == "audio":
-                command += ["--extract-audio", "--audio-format", "mp3", "--audio-quality", "0"]
+                command += ["--extract-audio", "--audio-format", "mp3", "--audio-quality", f"{audio_quality or '320'}K"]
             else:
                 height = {"1080p": 1080, "720p": 720, "480p": 480}.get(quality)
                 selector = f"bv*[height<={height}]+ba/b[height<={height}]" if height else "bv*+ba/b"
@@ -173,7 +180,8 @@ class LibraryService:
             self._set_youtube_status(job_id, stage="processing", percent=100,
                                      message="Checking duplicates and analyzing the media file.")
             with downloaded.open("rb") as source:
-                track = self.import_file(downloaded.name, source)
+                genres = [part.strip() for part in (genre or "").split(",") if part.strip()] or None
+                track = self.import_file(downloaded.name, source, title=title, artist=artist, genres=genres)
             self._set_youtube_status(job_id, stage="complete", percent=100,
                                      message="YouTube import complete.", track=track)
         except DuplicateMediaError as exc:
@@ -1260,7 +1268,7 @@ class LibraryService:
         finally:
             database.close()
 
-    def import_file(self, filename, source):
+    def import_file(self, filename, source, title=None, artist=None, genres=None):
         extension = Path(filename).suffix.lower()
         if extension not in ALL_EXTENSIONS:
             raise ValueError(f"Unsupported media type: {extension or 'none'}")
@@ -1291,7 +1299,9 @@ class LibraryService:
             raise DuplicateMediaError(self.get_track(existing["id"]))
         metadata = inspect_media(destination)
         embedded_genres = metadata["genres"]
-        genres = [genre for genre in embedded_genres if is_musical_genre(genre)]
+        final_genres = genres if genres is not None else [genre for genre in embedded_genres if is_musical_genre(genre)]
+        final_title = (title or metadata["title"]).strip()[:300] or "Untitled"
+        final_artist = (artist or metadata["artist"]).strip()[:200] or "Unknown Artist"
         decade = self.decade(metadata["year"])
         try:
             cursor = self.db.execute(
@@ -1303,8 +1313,8 @@ class LibraryService:
                  analyzed_cues_json, cues_json, cue_source, imported_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    Path(filename).name, str(destination), metadata["title"], metadata["artist"],
-                    metadata["album"], metadata["year"], decade, json.dumps(genres), json.dumps(embedded_genres),
+                    Path(filename).name, str(destination), final_title, final_artist,
+                    metadata["album"], metadata["year"], decade, json.dumps(final_genres), json.dumps(embedded_genres),
                     metadata["year"],
                     metadata["media_type"], metadata["duration"], metadata["bpm"],
                     metadata["bpm_source"], metadata["bpm_confidence"], metadata["embedded_bpm"],
@@ -1325,6 +1335,15 @@ class LibraryService:
         # so the original tag remains available for review and comparison.
         if track.get("bpm") is not None:
             write_audio_tags(track["stored_path"], {"bpm": track["bpm"]})
+        if title or artist or genres is not None:
+            tags = {}
+            if title:
+                tags["title"] = final_title
+            if artist:
+                tags["artist"] = final_artist
+            if genres is not None:
+                tags["genres"] = final_genres
+            write_audio_tags(track["stored_path"], tags)
         self._refresh_active_drive_descriptor()
         if self.get_settings()["genre_mode"] != "off":
             track = self.detect_genres(track["id"])
