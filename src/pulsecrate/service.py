@@ -150,6 +150,7 @@ class LibraryService:
             work.mkdir(parents=True, exist_ok=False)
             command = ["yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--max-filesize", "20G",
                        "--socket-timeout", "30", "--progress-template", "download:%(progress._percent_str)s",
+                       "--progress-template", "postprocess:%(progress._percent_str)s",
                        "--extractor-args", "youtube:player_client=android",
                        "--output", str(work / "%(title).180B [%(id)s].%(ext)s")]
             if media_type == "audio":
@@ -159,17 +160,26 @@ class LibraryService:
                 selector = f"bv*[height<={height}]+ba/b[height<={height}]" if height else "bv*+ba/b"
                 command += ["--format", selector, "--merge-output-format", "mp4"]
             command.append(url)
-            self._set_youtube_status(job_id, stage="downloading", message="Downloading from YouTube.")
+            self._set_youtube_status(job_id, stage="downloading", percent=0, message="Starting the YouTube download.")
+            convert_stage = "merging" if media_type == "video" else "converting"
+            convert_label = "Merging video and audio" if media_type == "video" else "Converting to MP3"
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             output_lines = []
             for line in process.stdout or []:
                 line = line.strip()
                 output_lines.append(line)
-                match = re.search(r"download:\s*([0-9.]+)%", line)
-                if match:
-                    percent = max(0, min(99, float(match.group(1))))
-                    self._set_youtube_status(job_id, percent=percent,
+                postprocess = re.search(r"postprocess:\s*([0-9.]+)%", line)
+                download = re.search(r"download:\s*([0-9.]+)%", line)
+                if postprocess:
+                    percent = max(0, min(99, float(postprocess.group(1))))
+                    self._set_youtube_status(job_id, stage=convert_stage, percent=percent,
+                                             message=f"{convert_label}: {percent:.0f}%")
+                elif download:
+                    percent = max(0, min(99, float(download.group(1))))
+                    self._set_youtube_status(job_id, stage="downloading", percent=percent,
                                              message=f"Downloading from YouTube: {percent:.0f}%")
+                elif re.search(r"\[(ExtractAudio|Merger|VideoConvertor|FixupM4a|FixupM3u8|Metadata|EmbedThumbnail|FFmpeg)", line):
+                    self._set_youtube_status(job_id, stage=convert_stage, message=convert_label + "…")
             if process.wait():
                 detail = next((line for line in reversed(output_lines) if line), "YouTube download failed")
                 raise ValueError(detail[-300:])
@@ -178,7 +188,7 @@ class LibraryService:
                 raise ValueError("YouTube did not return one supported media file")
             downloaded = files[0]
             self._set_youtube_status(job_id, stage="processing", percent=100,
-                                     message="Checking duplicates and analyzing the media file.")
+                                     message="Importing into PulseCrate: checking duplicates, tags, and analysis.")
             with downloaded.open("rb") as source:
                 genres = [part.strip() for part in (genre or "").split(",") if part.strip()] or None
                 track = self.import_file(downloaded.name, source, title=title, artist=artist, genres=genres)
