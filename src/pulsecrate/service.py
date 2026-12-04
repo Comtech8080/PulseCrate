@@ -31,6 +31,14 @@ XTENDAMIX_VERSIONS = {
     "Remix": {"Remix": {"SD": "x", "720p": "y", "1080p": "z"}},
 }
 
+XTENDAMIX_ALL = [
+    ("Extended", "Clean"),
+    ("Extended", "Dirty"),
+    ("Single", "Clean"),
+    ("Single", "Dirty"),
+    ("Remix", "Remix"),
+]
+
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -314,18 +322,13 @@ class LibraryService:
             results.append({"id": video_id, "title": text or "Untitled", "url": f"https://xtendamix.com{path}"})
         return results[:40]
 
-    def start_xtendamix_download(self, video_id, quality="1080p", edit="Clean", version="Extended", title=None, artist=None, cookie=None):
+    def start_xtendamix_download(self, video_id, title=None, artist=None, cookie=None):
         video_id = str(video_id or "").strip()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
             raise ValueError("Paste a valid Xtendamix video ID")
-        if version not in XTENDAMIX_VERSIONS:
-            raise ValueError("Choose a supported mix version")
-        if quality not in {"SD", "720p", "1080p"}:
-            raise ValueError("Choose a supported video quality")
         cookie = str(cookie or "").strip()
         if cookie:
             self.update_settings({"xtendamix_cookie": cookie})
-        edits = self._xtendamix_edits(version, edit)
         title = str(title or "").strip()[:300] or None
         artist = str(artist or "").strip()[:200] or None
         with self._xtendamix_lock:
@@ -334,24 +337,25 @@ class LibraryService:
             job_id = uuid.uuid4().hex
             self._xtendamix_jobs[job_id] = {
                 "job_id": job_id, "stage": "queued", "percent": 0,
-                "message": "Xtendamix download queued.", "total": len(edits),
+                "message": "Xtendamix download queued.", "total": len(XTENDAMIX_ALL),
                 "created_at": now(), "updated_at": now(),
             }
         threading.Thread(target=self._run_xtendamix_download,
-                         args=(job_id, video_id, quality, edits, version, title, artist), daemon=True).start()
+                         args=(job_id, video_id, title, artist), daemon=True).start()
         return self.xtendamix_download_status(job_id)
 
-    def _run_xtendamix_download(self, job_id, video_id, quality, edits, version, title, artist):
+    def _run_xtendamix_download(self, job_id, video_id, title, artist):
         work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix" / job_id
         try:
             work.mkdir(parents=True, exist_ok=False)
             cookie = self._xtendamix_cookie()
-            for index, edit in enumerate(edits, 1):
-                code = XTENDAMIX_VERSIONS[version][edit][quality]
+            total = len(XTENDAMIX_ALL)
+            for index, (version, edit) in enumerate(XTENDAMIX_ALL, 1):
+                code = XTENDAMIX_VERSIONS[version][edit]["1080p"]
                 url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={code}"
                 label = "Remix Service" if version == "Remix" else f"{edit} {version}"
                 self._set_xtendamix_status(job_id, stage="downloading", percent=0,
-                                           message=f"Downloading {label} ({index} of {len(edits)}).")
+                                           message=f"Downloading {label} ({index} of {total}).")
                 request = Request(url, headers={
                     "User-Agent": "PulseCrate/1.0", "Cookie": cookie,
                     "Accept": "video/*,application/octet-stream,*/*",
@@ -375,8 +379,7 @@ class LibraryService:
                 self._set_xtendamix_status(job_id, stage="importing", percent=95,
                                            message=f"Importing {label} into PulseCrate.")
                 import_title = title or Path(filename).stem
-                if len(edits) > 1:
-                    import_title = f"{import_title} ({edit})"
+                import_title = f"{import_title} ({label})"
                 with destination.open("rb") as source:
                     track = self.import_file(filename, source, title=import_title, artist=artist)
             self._set_xtendamix_status(job_id, stage="complete", percent=100,
