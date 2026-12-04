@@ -16,6 +16,17 @@ from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues,
 from .virtualdj import read_cues, write_cues
 from .genre_detection import MusicBrainzGenreDetector, is_musical_genre
 from .popularity import PopularityDetector
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+XTENDAMIX_VERSIONS = {
+    "Single": {"Clean": {"SD": "a", "720p": "e", "1080p": "i"},
+               "Dirty": {"SD": "b", "720p": "f", "1080p": "j"}},
+    "Extended": {"Clean": {"SD": "c", "720p": "g", "1080p": "k"},
+                 "Dirty": {"SD": "d", "720p": "h", "1080p": "l"}},
+    "Remix": {"Remix": {"SD": "x", "720p": "y", "1080p": "z"}},
+}
 
 
 def now():
@@ -53,6 +64,8 @@ class LibraryService:
         self._migration_status = {"stage": "idle", "message": "No library migration is running."}
         self._youtube_lock = threading.Lock()
         self._youtube_jobs = {}
+        self._xtendamix_lock = threading.Lock()
+        self._xtendamix_jobs = {}
         self._popularity_scan_lock = threading.Lock()
         self._popularity_scan_status = {
             "stage": "idle", "total": 0, "processed": 0, "checked": 0, "failed": 0,
@@ -199,6 +212,116 @@ class LibraryService:
                                      message=str(exc), track=exc.track)
         except Exception as exc:
             self._set_youtube_status(job_id, stage="failed", message=str(exc), error=str(exc))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def xtendamix_download_status(self, job_id):
+        with self._xtendamix_lock:
+            status = self._xtendamix_jobs.get(str(job_id or ""))
+            if not status:
+                raise KeyError("Xtendamix download not found")
+            return dict(status)
+
+    def _set_xtendamix_status(self, job_id, **values):
+        with self._xtendamix_lock:
+            current = self._xtendamix_jobs.get(job_id, {})
+            self._xtendamix_jobs[job_id] = {**current, **values, "updated_at": now()}
+
+    @staticmethod
+    def _xtendamix_edits(version, edit):
+        if version == "Remix":
+            return ["Remix"]
+        if edit == "Both":
+            return ["Clean", "Dirty"]
+        return [edit]
+
+    @staticmethod
+    def _xtendamix_filename(disposition, content_type, video_id, code):
+        match = re.search(r'filename="?([^";]+)', disposition or "")
+        raw = match.group(1).strip() if match else ""
+        if raw and "." in raw:
+            return safe_filename(raw)
+        base = safe_filename(raw or f"xtendamix-{video_id}-{code}")
+        suffix = {
+            "video/mp4": ".mp4", "video/quicktime": ".mov", "video/x-msvideo": ".avi",
+            "video/webm": ".webm", "audio/mpeg": ".mp3", "audio/mp4": ".m4a",
+        }.get((content_type or "").split(";")[0].strip().lower(), ".mp4")
+        return base + suffix
+
+    def start_xtendamix_download(self, video_id, quality="1080p", edit="Clean", version="Extended", title=None, artist=None, cookie=None):
+        video_id = str(video_id or "").strip()
+        if not re.fullmatch(r"[a-f0-9]{24}", video_id):
+            raise ValueError("Paste a valid Xtendamix video ID")
+        if version not in XTENDAMIX_VERSIONS:
+            raise ValueError("Choose a supported mix version")
+        if quality not in {"SD", "720p", "1080p"}:
+            raise ValueError("Choose a supported video quality")
+        cookie = str(cookie or "").strip()
+        if cookie:
+            self.update_settings({"xtendamix_cookie": cookie})
+        edits = self._xtendamix_edits(version, edit)
+        title = str(title or "").strip()[:300] or None
+        artist = str(artist or "").strip()[:200] or None
+        with self._xtendamix_lock:
+            if any(job.get("stage") in {"queued", "downloading", "importing"} for job in self._xtendamix_jobs.values()):
+                raise ValueError("Another Xtendamix download is already running")
+            job_id = uuid.uuid4().hex
+            self._xtendamix_jobs[job_id] = {
+                "job_id": job_id, "stage": "queued", "percent": 0,
+                "message": "Xtendamix download queued.", "total": len(edits),
+                "created_at": now(), "updated_at": now(),
+            }
+        threading.Thread(target=self._run_xtendamix_download,
+                         args=(job_id, video_id, quality, edits, version, title, artist), daemon=True).start()
+        return self.xtendamix_download_status(job_id)
+
+    def _run_xtendamix_download(self, job_id, video_id, quality, edits, version, title, artist):
+        work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix" / job_id
+        try:
+            work.mkdir(parents=True, exist_ok=False)
+            cookie = str(self.get_settings().get("xtendamix_cookie") or "").strip()
+            if not cookie:
+                raise ValueError("Add your Xtendamix session cookie in the dialog before downloading")
+            for index, edit in enumerate(edits, 1):
+                code = XTENDAMIX_VERSIONS[version][edit][quality]
+                url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={code}"
+                label = "Remix Service" if version == "Remix" else f"{edit} {version}"
+                self._set_xtendamix_status(job_id, stage="downloading", percent=0,
+                                           message=f"Downloading {label} ({index} of {len(edits)}).")
+                request = Request(url, headers={
+                    "User-Agent": "PulseCrate/1.0", "Cookie": cookie,
+                    "Accept": "video/*,application/octet-stream,*/*",
+                })
+                try:
+                    with urlopen(request, timeout=600) as response:
+                        content_type = response.headers.get("Content-Type", "")
+                        disposition = response.headers.get("Content-Disposition", "")
+                        data = response.read()
+                except HTTPError as exc:
+                    if exc.code in (401, 403):
+                        raise ValueError("Xtendamix rejected the download. Check your session cookie.") from exc
+                    raise ValueError(f"Xtendamix download failed (HTTP {exc.code})") from exc
+                except (URLError, TimeoutError, OSError) as exc:
+                    raise ValueError("Could not reach Xtendamix to download the video") from exc
+                if not data:
+                    raise ValueError("Xtendamix returned an empty file")
+                filename = self._xtendamix_filename(disposition, content_type, video_id, code)
+                destination = work / filename
+                destination.write_bytes(data)
+                self._set_xtendamix_status(job_id, stage="importing", percent=95,
+                                           message=f"Importing {label} into PulseCrate.")
+                import_title = title or Path(filename).stem
+                if len(edits) > 1:
+                    import_title = f"{import_title} ({edit})"
+                with destination.open("rb") as source:
+                    track = self.import_file(filename, source, title=import_title, artist=artist)
+            self._set_xtendamix_status(job_id, stage="complete", percent=100,
+                                       message="Xtendamix download complete.", track=track)
+        except DuplicateMediaError as exc:
+            self._set_xtendamix_status(job_id, stage="duplicate", percent=100,
+                                       message=str(exc), track=exc.track)
+        except Exception as exc:
+            self._set_xtendamix_status(job_id, stage="failed", message=str(exc), error=str(exc))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -556,6 +679,7 @@ class LibraryService:
             "drive_mappings": {},
             "spotify_client_id": self.config.get("spotify_client_id", ""),
             "spotify_redirect_uri": self.config.get("spotify_redirect_uri", ""),
+            "xtendamix_cookie": self.config.get("xtendamix_cookie", ""),
         }
         for row in self.db.execute("SELECT key, value_json FROM settings"):
             result[row["key"]] = json.loads(row["value_json"])
@@ -575,6 +699,7 @@ class LibraryService:
             "active_drive_path",
             "drive_mappings",
             "spotify_client_id", "spotify_redirect_uri",
+            "xtendamix_cookie",
         }
         for key, value in values.items():
             if key not in allowed:

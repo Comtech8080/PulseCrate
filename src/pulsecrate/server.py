@@ -190,6 +190,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response(self.app.service.youtube_download_status(query.get("job_id", [""])[0]))
             except KeyError as exc:
                 return self.json_response({"error": str(exc)}, 404)
+        if parsed.path == "/api/xtendamix/status":
+            query = parse_qs(parsed.query)
+            try:
+                return self.json_response(self.app.service.xtendamix_download_status(query.get("job_id", [""])[0]))
+            except KeyError as exc:
+                return self.json_response({"error": str(exc)}, 404)
         if parsed.path == "/api/package-manager":
             with self.app.lock:
                 status = self.app.service.package_status(__version__)
@@ -243,6 +249,14 @@ class Handler(BaseHTTPRequestHandler):
                     values.get("url", ""), values.get("media_type", "video"), values.get("quality", "1080p"),
                     values.get("title", ""), values.get("artist", ""), values.get("genre", ""),
                     values.get("audio_quality", ""),
+                )
+                return self.json_response(result, 202)
+            if parsed.path == "/api/xtendamix/import":
+                values = self.read_json()
+                result = self.app.service.start_xtendamix_download(
+                    values.get("video_id", ""), values.get("quality", "1080p"),
+                    values.get("edit", "Clean"), values.get("version", "Extended"),
+                    values.get("title", ""), values.get("artist", ""), values.get("cookie", ""),
                 )
                 return self.json_response(result, 202)
             if parsed.path == "/api/youtube/search":
