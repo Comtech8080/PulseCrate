@@ -39,6 +39,12 @@ XTENDAMIX_VERSION_CODES = {
     "RS": ("Remix", "Remix"),
 }
 
+XTENDAMIX_VER_TO_CODE = {}
+for _code, (_version, _edit) in XTENDAMIX_VERSION_CODES.items():
+    XTENDAMIX_VER_TO_CODE[_code] = _code
+    for _quality in ("SD", "720p", "1080p"):
+        XTENDAMIX_VER_TO_CODE[XTENDAMIX_VERSIONS[_version][_edit][_quality]] = _code
+
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -307,6 +313,12 @@ class LibraryService:
                 page = response.read().decode("utf-8", errors="replace")
         except (URLError, TimeoutError, OSError) as exc:
             raise ValueError("Could not reach Xtendamix search") from exc
+        version_map = {}
+        for m in re.finditer(r'href="(/videos/ID/[a-f0-9]{24})/download\?ver=([^"]*)"', page, re.IGNORECASE):
+            vid = re.search(r"([a-f0-9]{24})", m.group(1)).group(1)
+            code = XTENDAMIX_VER_TO_CODE.get(m.group(2).strip().upper())
+            if code:
+                version_map.setdefault(vid, set()).add(code)
         found = {}
         for match in re.finditer(r'<a\s+[^>]*href="(/videos/ID/[a-f0-9]{24})[^"]*"[^>]*>(.*?)</a>', page, re.IGNORECASE | re.DOTALL):
             base = match.group(1)
@@ -331,7 +343,7 @@ class LibraryService:
                 continue
             entry = found.get(video_id)
             if entry is None:
-                found[video_id] = {"id": video_id, "title": title, "url": f"https://xtendamix.com/videos/ID/{video_id}"}
+                found[video_id] = {"id": video_id, "title": title, "url": f"https://xtendamix.com/videos/ID/{video_id}", "versions": sorted(version_map.get(video_id) or list(XTENDAMIX_VERSION_CODES.keys()))}
             elif len(title) > len(entry["title"]):
                 entry["title"] = title
         return list(found.values())[:40]
