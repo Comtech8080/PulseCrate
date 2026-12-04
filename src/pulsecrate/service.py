@@ -16,8 +16,11 @@ from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues,
 from .virtualdj import read_cues, write_cues
 from .genre_detection import MusicBrainzGenreDetector, is_musical_genre
 from .popularity import PopularityDetector
+import html
+import http.cookiejar
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlencode
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 
 XTENDAMIX_VERSIONS = {
@@ -248,6 +251,69 @@ class LibraryService:
         }.get((content_type or "").split(";")[0].strip().lower(), ".mp4")
         return base + suffix
 
+    def xtendamix_login(self, email, password):
+        email = str(email or "").strip()
+        password = str(password or "").strip()
+        if not email or not password:
+            raise ValueError("Enter your Xtendamix email and password")
+        self.update_settings({"xtendamix_email": email, "xtendamix_password": password})
+        jar = http.cookiejar.CookieJar()
+        opener = build_opener(HTTPCookieProcessor(jar))
+        data = urlencode({"login": email, "password": password}).encode()
+        request = Request("https://xtendamix.com/login", data=data, headers={
+            "User-Agent": "Mozilla/5.0 (PulseCrate)", "Content-Type": "application/x-www-form-urlencoded",
+        })
+        try:
+            with opener.open(request, timeout=30) as response:
+                response.read()
+        except HTTPError as exc:
+            raise ValueError("Xtendamix sign-in failed. Check your email and password.") from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ValueError("Could not reach Xtendamix to sign in") from exc
+        cookies = [f"{c.name}={c.value}" for c in jar if c.name]
+        if not cookies:
+            raise ValueError("Xtendamix sign-in failed. Check your email and password.")
+        cookie = "; ".join(cookies)
+        self.update_settings({"xtendamix_cookie": cookie})
+        return cookie
+
+    def _xtendamix_cookie(self):
+        email = str(self.get_settings().get("xtendamix_email") or "").strip()
+        password = str(self.get_settings().get("xtendamix_password") or "").strip()
+        if email and password:
+            return self.xtendamix_login(email, password)
+        cookie = str(self.get_settings().get("xtendamix_cookie") or "").strip()
+        if cookie:
+            return cookie
+        raise ValueError("Sign in to Xtendamix before searching or downloading")
+
+    def xtendamix_search(self, query):
+        query = re.sub(r"\s+", " ", str(query or "")).strip()
+        if len(query) < 2:
+            raise ValueError("Enter an artist or song title to search Xtendamix")
+        cookie = self._xtendamix_cookie()
+        url = "https://xtendamix.com/videos?order=artist&keywords=" + quote(query)
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0 (PulseCrate)", "Cookie": cookie})
+        try:
+            with urlopen(request, timeout=30) as response:
+                page = response.read().decode("utf-8", errors="replace")
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ValueError("Could not reach Xtendamix search") from exc
+        results = []
+        seen = set()
+        for match in re.finditer(r'href="(/videos/ID/[a-f0-9]{24}[^"]*)"[^>]*>(.*?)</a>', page, re.IGNORECASE | re.DOTALL):
+            path = match.group(1)
+            video_id = re.search(r"([a-f0-9]{24})", path)
+            if not video_id:
+                continue
+            video_id = video_id.group(1)
+            if video_id in seen:
+                continue
+            seen.add(video_id)
+            text = html.unescape(re.sub(r"<[^>]+>", "", match.group(2))).strip()
+            results.append({"id": video_id, "title": text or "Untitled", "url": f"https://xtendamix.com{path}"})
+        return results[:40]
+
     def start_xtendamix_download(self, video_id, quality="1080p", edit="Clean", version="Extended", title=None, artist=None, cookie=None):
         video_id = str(video_id or "").strip()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
@@ -279,9 +345,7 @@ class LibraryService:
         work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix" / job_id
         try:
             work.mkdir(parents=True, exist_ok=False)
-            cookie = str(self.get_settings().get("xtendamix_cookie") or "").strip()
-            if not cookie:
-                raise ValueError("Add your Xtendamix session cookie in the dialog before downloading")
+            cookie = self._xtendamix_cookie()
             for index, edit in enumerate(edits, 1):
                 code = XTENDAMIX_VERSIONS[version][edit][quality]
                 url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={code}"
@@ -680,6 +744,8 @@ class LibraryService:
             "spotify_client_id": self.config.get("spotify_client_id", ""),
             "spotify_redirect_uri": self.config.get("spotify_redirect_uri", ""),
             "xtendamix_cookie": self.config.get("xtendamix_cookie", ""),
+            "xtendamix_email": self.config.get("xtendamix_email", ""),
+            "xtendamix_password": self.config.get("xtendamix_password", ""),
         }
         for row in self.db.execute("SELECT key, value_json FROM settings"):
             result[row["key"]] = json.loads(row["value_json"])
@@ -700,6 +766,7 @@ class LibraryService:
             "drive_mappings",
             "spotify_client_id", "spotify_redirect_uri",
             "xtendamix_cookie",
+            "xtendamix_email", "xtendamix_password",
         }
         for key, value in values.items():
             if key not in allowed:

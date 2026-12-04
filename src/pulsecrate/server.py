@@ -259,6 +259,13 @@ class Handler(BaseHTTPRequestHandler):
                     values.get("title", ""), values.get("artist", ""), values.get("cookie", ""),
                 )
                 return self.json_response(result, 202)
+            if parsed.path == "/api/xtendamix/login":
+                values = self.read_json()
+                self.app.service.xtendamix_login(values.get("email", ""), values.get("password", ""))
+                return self.json_response({"connected": True})
+            if parsed.path == "/api/xtendamix/search":
+                values = self.read_json()
+                return self.json_response({"results": self.app.service.xtendamix_search(values.get("query", ""))})
             if parsed.path == "/api/youtube/search":
                 values = self.read_json()
                 return self.json_response({"results": self.app.service.search_youtube(values.get("query", ""))})
