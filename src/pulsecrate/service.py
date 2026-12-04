@@ -348,6 +348,23 @@ class LibraryService:
                 entry["title"] = title
         return list(found.values())[:40]
 
+    def xtendamix_preview(self, video_id):
+        video_id = str(video_id or "").strip()
+        if not re.fullmatch(r"[a-f0-9]{24}", video_id):
+            raise ValueError("Paste a valid Xtendamix video ID")
+        cookie = self._xtendamix_cookie()
+        url = f"https://xtendamix.com/videos/ID/{video_id}"
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0 (PulseCrate)", "Cookie": cookie})
+        try:
+            with urlopen(request, timeout=30) as response:
+                page = response.read().decode("utf-8", errors="replace")
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ValueError("Could not load the Xtendamix video page") from exc
+        match = re.search(r'https?://[^"\'<> ]*preview\.php\?video=[^"\'<> ]*', page, re.IGNORECASE)
+        if not match:
+            raise ValueError("Could not find a preview for this video")
+        return html.unescape(match.group(0))
+
     def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None):
         video_id = str(video_id or "").strip()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
