@@ -250,6 +250,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response({"results": self.app.service.search_youtube(values.get("query", ""))})
             if parsed.path == "/api/charts/refresh":
                 return self.json_response(self.app.charts.refresh())
+            if parsed.path == "/api/charts/preview":
+                values = self.read_json()
+                preview = self.app.charts.preview(values.get("artist", ""), values.get("title", ""))
+                return self.json_response({"preview": preview})
             if parsed.path == "/api/chart-links":
                 values = self.read_json()
                 with self.app.lock:
@@ -526,7 +530,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Pragma", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; media-src 'self' blob:; style-src 'self'; script-src 'self'; img-src 'self' https://i.ytimg.com data:; frame-src https://www.youtube.com https://www.youtube-nocookie.com")
+        self.send_header("Content-Security-Policy", "default-src 'self'; media-src 'self' blob: https://*.dzcdn.net; style-src 'self'; script-src 'self'; img-src 'self' https://i.ytimg.com data:; frame-src https://www.youtube.com https://www.youtube-nocookie.com")
         self.end_headers()
         self.wfile.write(content)
 

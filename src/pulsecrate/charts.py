@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import Request, urlopen
+from urllib.parse import quote
 
 
 def now():
@@ -98,6 +99,7 @@ class ChartService:
                 "rank": index, "title": str(item.get("title") or "Unknown"),
                 "artist": str((item.get("artist") or {}).get("name") or "Unknown"),
                 "artwork": str((item.get("album") or {}).get("cover_small") or ""),
+                "preview": str(item.get("preview") or ""),
             })
         if not rows:
             raise ValueError(f"The {label} chart returned no tracks")
@@ -106,6 +108,19 @@ class ChartService:
     def _genre_chart(self, url, label):
         payload = json.loads(self._request(url).decode("utf-8"))
         return self._deezer_rows(payload, label)
+
+    def preview(self, artist, title):
+        query = f'track:"{title}" artist:"{artist}"'
+        url = "https://api.deezer.com/search?limit=5&q=" + quote(query)
+        try:
+            payload = json.loads(self._request(url).decode("utf-8"))
+        except Exception as exc:
+            raise ValueError("Could not find a preview for this track") from exc
+        for item in payload.get("data", []):
+            preview = str(item.get("preview") or "")
+            if preview:
+                return preview
+        return ""
 
     def _annual_chart(self, year):
         parser = ChartTableParser()
