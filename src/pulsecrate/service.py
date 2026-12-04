@@ -369,30 +369,39 @@ class LibraryService:
             work.mkdir(parents=True, exist_ok=False)
             cookie = self._xtendamix_cookie()
             total = len(versions)
+            track = None
             for index, vcode in enumerate(versions, 1):
                 version, edit = XTENDAMIX_VERSION_CODES[vcode]
-                ver = XTENDAMIX_VERSIONS[version][edit]["1080p"]
-                url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}"
                 label = "Remix Service" if version == "Remix" else f"{edit} {version}"
-                self._set_xtendamix_status(job_id, stage="downloading", percent=0,
-                                           message=f"Downloading {label} ({index} of {total}).")
-                request = Request(url, headers={
-                    "User-Agent": "PulseCrate/1.0", "Cookie": cookie,
-                    "Accept": "video/*,application/octet-stream,*/*",
-                })
-                try:
-                    with urlopen(request, timeout=600) as response:
-                        content_type = response.headers.get("Content-Type", "")
-                        disposition = response.headers.get("Content-Disposition", "")
-                        data = response.read()
-                except HTTPError as exc:
-                    if exc.code in (401, 403):
-                        raise ValueError("Xtendamix rejected the download. Check your session cookie.") from exc
-                    raise ValueError(f"Xtendamix download failed (HTTP {exc.code})") from exc
-                except (URLError, TimeoutError, OSError) as exc:
-                    raise ValueError("Could not reach Xtendamix to download the video") from exc
+                data = None
+                content_type = ""
+                disposition = ""
+                for quality in ("1080p", "720p", "SD"):
+                    ver = XTENDAMIX_VERSIONS[version][edit][quality]
+                    url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}"
+                    self._set_xtendamix_status(job_id, stage="downloading", percent=0,
+                                               message=f"Downloading {label} ({index} of {total}, {quality}).")
+                    request = Request(url, headers={
+                        "User-Agent": "PulseCrate/1.0", "Cookie": cookie,
+                        "Accept": "video/*,application/octet-stream,*/*",
+                    })
+                    try:
+                        with urlopen(request, timeout=600) as response:
+                            content_type = response.headers.get("Content-Type", "")
+                            disposition = response.headers.get("Content-Disposition", "")
+                            data = response.read()
+                    except HTTPError as exc:
+                        if exc.code in (401, 403):
+                            raise ValueError("Xtendamix rejected the download. Check your session cookie.") from exc
+                        data = None
+                    except (URLError, TimeoutError, OSError) as exc:
+                        raise ValueError("Could not reach Xtendamix to download the video") from exc
+                    if data:
+                        break
                 if not data:
-                    raise ValueError("Xtendamix returned an empty file")
+                    self._set_xtendamix_status(job_id, stage="downloading", percent=0,
+                                               message=f"Skipping {label} — not available.")
+                    continue
                 filename = self._xtendamix_filename(disposition, content_type, video_id, vcode)
                 destination = work / filename
                 destination.write_bytes(data)
@@ -402,6 +411,8 @@ class LibraryService:
                 import_title = f"{import_title} ({label})"
                 with destination.open("rb") as source:
                     track = self.import_file(filename, source, title=import_title, artist=artist)
+            if track is None:
+                raise ValueError("None of the selected versions were available to download")
             self._set_xtendamix_status(job_id, stage="complete", percent=100,
                                        message="Xtendamix download complete.", track=track)
         except DuplicateMediaError as exc:
