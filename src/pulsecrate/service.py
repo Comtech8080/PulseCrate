@@ -31,13 +31,13 @@ XTENDAMIX_VERSIONS = {
     "Remix": {"Remix": {"SD": "x", "720p": "y", "1080p": "z"}},
 }
 
-XTENDAMIX_ALL = [
-    ("Extended", "Clean"),
-    ("Extended", "Dirty"),
-    ("Single", "Clean"),
-    ("Single", "Dirty"),
-    ("Remix", "Remix"),
-]
+XTENDAMIX_VERSION_CODES = {
+    "CE": ("Extended", "Clean"),
+    "CS": ("Single", "Clean"),
+    "DE": ("Extended", "Dirty"),
+    "DS": ("Single", "Dirty"),
+    "RS": ("Remix", "Remix"),
+}
 
 
 def now():
@@ -322,13 +322,18 @@ class LibraryService:
             results.append({"id": video_id, "title": text or "Untitled", "url": f"https://xtendamix.com{path}"})
         return results[:40]
 
-    def start_xtendamix_download(self, video_id, title=None, artist=None, cookie=None):
+    def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None):
         video_id = str(video_id or "").strip()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
             raise ValueError("Paste a valid Xtendamix video ID")
         cookie = str(cookie or "").strip()
         if cookie:
             self.update_settings({"xtendamix_cookie": cookie})
+        if versions is None:
+            versions = list(XTENDAMIX_VERSION_CODES.keys())
+        versions = [str(v).strip().upper() for v in versions if str(v).strip().upper() in XTENDAMIX_VERSION_CODES]
+        if not versions:
+            raise ValueError("Choose at least one version to download")
         title = str(title or "").strip()[:300] or None
         artist = str(artist or "").strip()[:200] or None
         with self._xtendamix_lock:
@@ -337,22 +342,23 @@ class LibraryService:
             job_id = uuid.uuid4().hex
             self._xtendamix_jobs[job_id] = {
                 "job_id": job_id, "stage": "queued", "percent": 0,
-                "message": "Xtendamix download queued.", "total": len(XTENDAMIX_ALL),
+                "message": "Xtendamix download queued.", "total": len(versions),
                 "created_at": now(), "updated_at": now(),
             }
         threading.Thread(target=self._run_xtendamix_download,
-                         args=(job_id, video_id, title, artist), daemon=True).start()
+                         args=(job_id, video_id, versions, title, artist), daemon=True).start()
         return self.xtendamix_download_status(job_id)
 
-    def _run_xtendamix_download(self, job_id, video_id, title, artist):
+    def _run_xtendamix_download(self, job_id, video_id, versions, title, artist):
         work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix" / job_id
         try:
             work.mkdir(parents=True, exist_ok=False)
             cookie = self._xtendamix_cookie()
-            total = len(XTENDAMIX_ALL)
-            for index, (version, edit) in enumerate(XTENDAMIX_ALL, 1):
-                code = XTENDAMIX_VERSIONS[version][edit]["1080p"]
-                url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={code}"
+            total = len(versions)
+            for index, vcode in enumerate(versions, 1):
+                version, edit = XTENDAMIX_VERSION_CODES[vcode]
+                ver = XTENDAMIX_VERSIONS[version][edit]["1080p"]
+                url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}"
                 label = "Remix Service" if version == "Remix" else f"{edit} {version}"
                 self._set_xtendamix_status(job_id, stage="downloading", percent=0,
                                            message=f"Downloading {label} ({index} of {total}).")
@@ -373,7 +379,7 @@ class LibraryService:
                     raise ValueError("Could not reach Xtendamix to download the video") from exc
                 if not data:
                     raise ValueError("Xtendamix returned an empty file")
-                filename = self._xtendamix_filename(disposition, content_type, video_id, code)
+                filename = self._xtendamix_filename(disposition, content_type, video_id, vcode)
                 destination = work / filename
                 destination.write_bytes(data)
                 self._set_xtendamix_status(job_id, stage="importing", percent=95,
