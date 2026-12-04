@@ -307,20 +307,34 @@ class LibraryService:
                 page = response.read().decode("utf-8", errors="replace")
         except (URLError, TimeoutError, OSError) as exc:
             raise ValueError("Could not reach Xtendamix search") from exc
-        results = []
-        seen = set()
-        for match in re.finditer(r'href="(/videos/ID/[a-f0-9]{24}[^"]*)"[^>]*>(.*?)</a>', page, re.IGNORECASE | re.DOTALL):
-            path = match.group(1)
-            video_id = re.search(r"([a-f0-9]{24})", path)
+        found = {}
+        for match in re.finditer(r'<a\s+[^>]*href="(/videos/ID/[a-f0-9]{24})[^"]*"[^>]*>(.*?)</a>', page, re.IGNORECASE | re.DOTALL):
+            base = match.group(1)
+            tag = match.group(0)
+            inner = match.group(2)
+            video_id = re.search(r"([a-f0-9]{24})", base)
             if not video_id:
                 continue
             video_id = video_id.group(1)
-            if video_id in seen:
+            title = ""
+            m = re.search(r'title="([^"]*)"', tag, re.IGNORECASE)
+            if m:
+                title = m.group(1)
+            if not title:
+                m = re.search(r'alt="([^"]*)"', inner, re.IGNORECASE)
+                if m:
+                    title = m.group(1)
+            if not title:
+                title = html.unescape(re.sub(r"<[^>]+>", " ", inner))
+            title = " ".join(title.split())
+            if not title:
                 continue
-            seen.add(video_id)
-            text = html.unescape(re.sub(r"<[^>]+>", "", match.group(2))).strip()
-            results.append({"id": video_id, "title": text or "Untitled", "url": f"https://xtendamix.com{path}"})
-        return results[:40]
+            entry = found.get(video_id)
+            if entry is None:
+                found[video_id] = {"id": video_id, "title": title, "url": f"https://xtendamix.com/videos/ID/{video_id}"}
+            elif len(title) > len(entry["title"]):
+                entry["title"] = title
+        return list(found.values())[:40]
 
     def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None):
         video_id = str(video_id or "").strip()
