@@ -18,7 +18,6 @@
     <button class="nav" id="nav-playing">◉ <span>Now playing</span></button>
     <button class="nav" id="nav-charts">★ <span>Charts &amp; Requests</span></button>
     <button class="nav" id="nav-spotify">● <span>Spotify Library</span></button>
-    <button class="nav" id="package-manager-button">⬆ <span>Package manager</span></button>
     <p>DECADES</p>
     <div id="decades"></div>
     <button class="nav settings" id="settings-button">⚙ <span>Settings</span></button>
@@ -143,6 +142,7 @@
         <button type="button" data-settings-tab="metadata"><b>Metadata</b><small>Genre detection rules</small></button>
         <button type="button" data-settings-tab="popularity"><b>Popularity</b><small>Online popularity checks</small></button>
         <button type="button" data-settings-tab="spotify"><b>Spotify</b><small>Playlists & saved songs</small></button>
+        <button type="button" data-settings-tab="package"><b>Package Manager</b><small>Updates & install</small></button>
       </nav>
       <div class="settings-content">
         <section class="settings-panel selected" data-settings-panel="storage">
@@ -176,6 +176,31 @@
           <div class="settings-tools"><button type="button" class="primary" id="connect-spotify-settings">Save and sign in to Spotify</button><button type="button" id="disconnect-spotify">Disconnect</button></div>
           <div class="settings-note"><b id="spotify-settings-status">Not connected</b><span>PulseCrate requests permission to read your playlists and saved songs. Your Spotify password is never stored.</span></div>
         </section>
+        <section class="settings-panel" data-settings-panel="package" hidden>
+          <div class="settings-section-heading"><span class="settings-icon">⬆</span><div><h3>Package Manager</h3><p>Install, download, or restore PulseCrate versions.</p></div><span class="version-pill" id="installed-version">Version …</span></div>
+          <nav class="package-tabs" aria-label="Package Manager sections"><button type="button" class="selected" data-package-tab="upgrade">Install upgrade</button><button type="button" data-package-tab="updates">Check for updates</button><button type="button" data-package-tab="history">Saved versions</button></nav>
+          <div class="package-layout">
+            <section class="package-card package-upgrade-card selected" data-package-panel="upgrade">
+              <div class="package-card-heading"><span class="settings-icon">⬆</span><div><h3>Install an upgrade</h3><p>Upload a verified PulseCrate Debian package.</p></div></div>
+              <div class="package-status"><i id="package-status-icon">✓</i><span><b id="package-status-title">Checking status</b><small id="package-status-message">Reading the installed PulseCrate version.</small></span></div>
+              <label class="package-drop" id="package-drop-zone">PulseCrate package<input id="package-file" type="file" accept=".deb,application/vnd.debian.binary-package"><b>Drop a PulseCrate .deb package here</b><small>Or click to browse. It will be validated before installation.</small></label>
+              <div class="progress-track package-progress" id="package-progress-track" hidden><i id="package-progress"></i></div>
+              <div class="package-details" id="package-details" hidden></div>
+              <details id="package-log-wrap" hidden><summary>Installation log</summary><pre id="package-log"></pre></details>
+              <div class="package-warning"><b>Your library is preserved</b><span>Installing an upgrade restarts PulseCrate but keeps its database, settings, and media.</span></div>
+              <div class="package-footer"><button type="button" class="primary" id="install-package" disabled>Install upgrade</button></div>
+            </section>
+            <section class="package-card package-updates-card" data-package-panel="updates" hidden>
+              <div class="package-card-heading"><span class="settings-icon">↓</span><div><h3>Check for updates</h3><p>Production and Beta releases from the PulseCrate GitHub repository.</p></div></div>
+              <div class="updates-toolbar"><select id="update-channel"><option value="both">Production + Beta</option><option value="production">Production only</option><option value="beta">Beta only</option></select><button type="button" id="check-updates" class="primary">Check for updates</button></div>
+              <div id="updates-list" class="updates-list"><div class="empty">Click "Check for updates" to list available releases.</div></div>
+            </section>
+            <section class="package-card package-history" data-package-panel="history" hidden>
+              <div class="package-history-heading"><div><h3>Saved versions</h3><p>The five newest packages are shown.</p></div><button type="button" id="refresh-package-history">↻ Refresh</button></div>
+              <div id="package-history-list" class="package-history-list">Loading saved versions…</div>
+            </section>
+          </div>
+        </section>
       </div>
     </div>
     <div class="settings-footer"><span>Changes apply when you save.</span><div><button type="button" id="cancel-settings">Cancel</button><button value="default" class="primary" id="save-settings">Save settings</button></div></div>
@@ -185,31 +210,6 @@
   <dialog id="format-drive-dialog"><form method="dialog" id="format-drive-form"><h2>Format USB drive</h2><p class="warning">Formatting permanently erases every file and partition on the selected drive. This cannot be undone.</p><label>Removable USB disk<select id="format-device"><option value="">Scanning for USB disks…</option></select><small id="format-device-details"></small></label><label>Drive label<input id="format-label" value="PULSECRATE" maxlength="15" pattern="[A-Za-z0-9_-]{1,15}"></label><label>Type the displayed drive name to confirm<input id="format-confirmation" autocomplete="off"><small id="format-confirmation-help"></small></label><p>The drive will use a GPT partition table and exFAT filesystem for Windows and macOS compatibility.</p><p id="format-drive-status" class="format-drive-status" hidden></p><div><button type="button" id="cancel-format-drive">Cancel</button><button type="submit" class="delete-confirm" id="confirm-format-drive">Erase and format drive</button></div></form></dialog>
   <dialog id="xtendamix-dialog" class="xtendamix-dialog"><form method="dialog" id="xtendamix-form"><h2>Get video from Xtendamix</h2><p id="xtendamix-track"></p><div class="settings-grid"><label>Video quality<select id="xtendamix-quality"><option value="1080p">1080p</option><option value="720p">720p</option><option value="SD">SD</option></select></label><label>Content edit<select id="xtendamix-edit"><option value="Clean">Clean only</option><option value="Dirty">Dirty only</option><option value="Both">Clean and Dirty</option></select></label><label>Mix version<select id="xtendamix-version"><option value="Extended">Extended</option><option value="Single">Single</option><option value="Remix">Remix Service</option></select></label></div><label>Sign in to Xtendamix (one time)<div class="xtendamix-signin"><input id="xtendamix-email" type="email" placeholder="E-mail" autocomplete="off"><input id="xtendamix-password" type="password" placeholder="Password" autocomplete="off"><button type="button" id="xtendamix-signin" class="primary">Sign in</button></div><small id="xtendamix-signin-status">PulseCrate uses your login to search and download your licensed videos. Stored on this device only.</small></label><label>Search Xtendamix<div class="youtube-search-box"><input id="xtendamix-search" placeholder="Artist or song title"><button type="button" id="search-xtendamix">Search</button></div></label><div id="xtendamix-search-results" class="youtube-search-results" hidden></div><label>Or paste a video link or ID<input id="xtendamix-video-link" placeholder="Paste a video page or download link"><small>Choose a result above, or paste a link here.</small></label><div id="xtendamix-status" class="youtube-import-status" hidden><b id="xtendamix-status-title">Preparing download</b><span id="xtendamix-status-message"></span><progress id="xtendamix-progress" max="100" value="0"></progress></div><p class="settings-note"><b>Authorized download</b><span>You must hold a valid Xtendamix license. Your sign-in is stored on this device only and is used only to download your licensed videos.</span></p><div><button type="button" id="close-xtendamix">Close</button><button type="submit" value="default" class="primary" id="start-xtendamix">Download &amp; import</button></div></form></dialog>
   <dialog id="chart-link-dialog" class="chart-link-dialog"><form id="chart-link-form"><h2>Link to a song in your library</h2><p id="chart-link-target"></p><label>Search your library<input id="chart-link-search" placeholder="Search title or artist" autocomplete="off"></label><div id="chart-link-results" class="chart-link-results"></div><div class="chart-link-footer"><button type="button" id="close-chart-link">Cancel</button></div></form></dialog>
-  <dialog id="package-dialog" class="package-dialog"><form method="dialog">
-    <div class="package-header"><div><small>APPLICATION UPDATES</small><h2>Package Manager</h2><p>Install, download, or restore PulseCrate versions.</p></div><div class="package-header-actions"><span class="version-pill" id="installed-version">Version …</span><button type="button" class="dialog-close" id="close-package" aria-label="Close package manager">×</button></div></div>
-    <nav class="package-tabs" aria-label="Package Manager sections"><button type="button" class="selected" data-package-tab="upgrade">Install upgrade</button><button type="button" data-package-tab="updates">Check for updates</button><button type="button" data-package-tab="history">Saved versions</button></nav>
-    <div class="package-layout">
-      <section class="package-card package-upgrade-card selected" data-package-panel="upgrade">
-        <div class="package-card-heading"><span class="settings-icon">⬆</span><div><h3>Install an upgrade</h3><p>Upload a verified PulseCrate Debian package.</p></div></div>
-        <div class="package-status"><i id="package-status-icon">✓</i><span><b id="package-status-title">Checking status</b><small id="package-status-message">Reading the installed PulseCrate version.</small></span></div>
-        <label class="package-drop" id="package-drop-zone">PulseCrate package<input id="package-file" type="file" accept=".deb,application/vnd.debian.binary-package"><b>Drop a PulseCrate .deb package here</b><small>Or click to browse. It will be validated before installation.</small></label>
-        <div class="progress-track package-progress" id="package-progress-track" hidden><i id="package-progress"></i></div>
-        <div class="package-details" id="package-details" hidden></div>
-        <details id="package-log-wrap" hidden><summary>Installation log</summary><pre id="package-log"></pre></details>
-        <div class="package-warning"><b>Your library is preserved</b><span>Installing an upgrade restarts PulseCrate but keeps its database, settings, and media.</span></div>
-      </section>
-      <section class="package-card package-updates-card" data-package-panel="updates" hidden>
-        <div class="package-card-heading"><span class="settings-icon">↓</span><div><h3>Check for updates</h3><p>Production and Beta releases from the PulseCrate GitHub repository.</p></div></div>
-        <div class="updates-toolbar"><select id="update-channel"><option value="both">Production + Beta</option><option value="production">Production only</option><option value="beta">Beta only</option></select><button type="button" id="check-updates" class="primary">Check for updates</button></div>
-        <div id="updates-list" class="updates-list"><div class="empty">Click “Check for updates” to list available releases.</div></div>
-      </section>
-      <section class="package-card package-history" data-package-panel="history" hidden>
-        <div class="package-history-heading"><div><h3>Saved versions</h3><p>The five newest packages are shown.</p></div><button type="button" id="refresh-package-history">↻ Refresh</button></div>
-        <div id="package-history-list" class="package-history-list">Loading saved versions…</div>
-      </section>
-    </div>
-    <div class="package-footer"><button type="button" id="close-package-footer">Close</button><button type="button" class="primary" id="install-package" disabled>Install upgrade</button></div>
-  </form></dialog>
   <div id="toast"></div>
   <script src="/sha256.js"></script>
   <script src="/app.js"></script>
