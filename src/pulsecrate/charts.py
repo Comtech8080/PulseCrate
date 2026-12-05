@@ -311,7 +311,7 @@ class ChartService:
                 return {"key": key, "name": name, "url": self.REQUEST_SOURCE_URL, "rows": rows}
 
             sources["general"] = [
-                request_source("general", "top200", "DJ Event Planner — Top 200", "top 200"),
+                request_source("general", "top200", "DJ Event Planner — Top 200 Most Requested", "top 200"),
                 request_source("general", "d2020s", "DJ Event Planner — 2020's", "2020"),
                 request_source("general", "d2010s", "DJ Event Planner — 2010's", "2010"),
                 request_source("general", "d2000s", "DJ Event Planner — 2000's", "2000"),
