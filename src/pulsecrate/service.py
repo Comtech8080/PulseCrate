@@ -441,38 +441,46 @@ class LibraryService:
                 for quality in ("1080p", "720p", "SD"):
                     ver = XTENDAMIX_VERSIONS[version][edit][quality]
                     url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}&reset=true"
-                    self._set_xtendamix_status(job_id, stage="downloading", percent=0,
-                                               message=f"Downloading {label} ({index} of {total}, {quality}).")
-                    request = Request(url, headers={
-                        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-                        "Cookie": cookie,
-                        "Accept": "video/*,application/octet-stream,*/*",
-                        "Referer": f"https://xtendamix.com/videos/ID/{video_id}",
-                    })
-                    try:
-                        with urlopen(request, timeout=600) as response:
-                            content_type = response.headers.get("Content-Type", "")
-                            disposition = response.headers.get("Content-Disposition", "")
-                            total_size = int(response.headers.get("Content-Length") or 0)
-                            buffer = bytearray()
-                            downloaded = 0
-                            while True:
-                                chunk = response.read(1024 * 1024)
-                                if not chunk:
-                                    break
-                                buffer.extend(chunk)
-                                downloaded += len(chunk)
-                                if total_size:
-                                    percent = int(downloaded * 90 / total_size)
-                                    self._set_xtendamix_status(job_id, stage="downloading", percent=percent,
-                                                               message=f"Downloading {label} ({index} of {total}, {quality}) — {percent}%.")
-                            data = bytes(buffer)
-                    except HTTPError as exc:
-                        if exc.code in (401, 403):
-                            raise ValueError("Xtendamix rejected the download. Check your session cookie.") from exc
-                        data = None
-                    except (URLError, TimeoutError, OSError) as exc:
-                        raise ValueError("Could not reach Xtendamix to download the video") from exc
+                    for attempt in range(2):
+                        self._set_xtendamix_status(
+                            job_id, stage="downloading", percent=0,
+                            message=(f"Retrying {label} ({index} of {total}, {quality})." if attempt
+                                     else f"Downloading {label} ({index} of {total}, {quality})."),
+                        )
+                        request = Request(url, headers={
+                            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                            "Cookie": cookie,
+                            "Accept": "video/*,application/octet-stream,*/*",
+                            "Referer": f"https://xtendamix.com/videos/ID/{video_id}",
+                        })
+                        try:
+                            with urlopen(request, timeout=60) as response:
+                                content_type = response.headers.get("Content-Type", "")
+                                disposition = response.headers.get("Content-Disposition", "")
+                                total_size = int(response.headers.get("Content-Length") or 0)
+                                buffer = bytearray()
+                                downloaded = 0
+                                while True:
+                                    chunk = response.read(1024 * 1024)
+                                    if not chunk:
+                                        break
+                                    buffer.extend(chunk)
+                                    downloaded += len(chunk)
+                                    if total_size:
+                                        percent = int(downloaded * 90 / total_size)
+                                        self._set_xtendamix_status(job_id, stage="downloading", percent=percent,
+                                                                   message=f"Downloading {label} ({index} of {total}, {quality}) — {percent}%.")
+                                data = bytes(buffer)
+                            break
+                        except HTTPError as exc:
+                            if exc.code in (401, 403):
+                                raise ValueError("Xtendamix rejected the download. Check your session cookie.") from exc
+                            data = None
+                            break
+                        except (URLError, TimeoutError, OSError) as exc:
+                            if attempt == 0:
+                                continue
+                            raise ValueError("Could not reach Xtendamix to download the video") from exc
                     if data:
                         if data[:200].lstrip().lower().startswith((b"<!doctype", b"<html", b"<head", b"<meta")):
                             html_seen = True
