@@ -287,6 +287,11 @@ class ChartService:
                 request_source("general", "d2020s", "DJ Event Planner — 2020's", "2020"),
                 request_source("general", "d2010s", "DJ Event Planner — 2010's", "2010"),
                 request_source("general", "d2000s", "DJ Event Planner — 2000's", "2000"),
+                request_source("general", "d1990s", "DJ Event Planner — 1990's", "1990"),
+                request_source("general", "d1980s", "DJ Event Planner — 1980's", "1980"),
+                request_source("general", "d1970s", "DJ Event Planner — 1970's", "1970"),
+                request_source("general", "d1960s", "DJ Event Planner — 1960's", "1960"),
+                request_source("general", "d1950s", "DJ Event Planner — 1950's", "1950"),
             ]
             sources["wedding"] = [
                 request_source("wedding", "wedding_party", "DJ Event Planner — Wedding Party", "wedding party"),
