@@ -72,6 +72,8 @@ class ChartService:
     REQUEST_URL = "https://www.djeventplanner.com/mostrequested.htm"
     REQUEST_SOURCE = "DJ Event Planner"
     REQUEST_SOURCE_URL = "https://www.djeventplanner.com/mostrequested.htm"
+    HOT100_URL = "https://www.billboard.com/charts/hot-100/"
+    LATIN_SONGS_URL = "https://www.billboard.com/charts/latin-songs/"
 
     @staticmethod
     def annual_url(year):
@@ -202,6 +204,30 @@ class ChartService:
             raise ValueError("The iTunes chart returned no tracks")
         return rows
 
+    def _billboard_chart(self, url):
+        request = Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        })
+        with self.opener(request, timeout=40) as response:
+            page = response.read().decode("utf-8", errors="replace")
+        rows = []
+        for block in re.findall(r'<ul class="o-chart-results-list-row.*?</ul>', page, re.S):
+            rank_m = re.search(r'data-detail-target="(\d+)"', block)
+            title_m = re.search(r'<h3[^>]*class="c-title[^"]*"[^>]*>\s*(.*?)\s*</h3>', block, re.S)
+            artist_m = re.search(r'<span[^>]*c-label[^>]*a-no-trucate[^>]*>(.*?)</span>', block, re.S)
+            if not rank_m or not title_m:
+                continue
+            rows.append({
+                "rank": int(rank_m.group(1)),
+                "title": html.unescape(re.sub(r"<[^>]+>", "", title_m.group(1))).strip(),
+                "artist": html.unescape(re.sub(r"<[^>]+>", "", artist_m.group(1))).strip() if artist_m else "",
+                "artwork": "",
+                "preview": "",
+            })
+        if not rows:
+            raise ValueError("The Billboard chart returned no tracks")
+        return rows[:100]
+
     def load(self):
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
@@ -246,10 +272,12 @@ class ChartService:
             sources["top100"] = [
                 collect("top100", "deezer", "Deezer Charts", self.TOP_URL, self._top_chart),
                 collect("top100", "itunes", "iTunes Top 100 (US)", self.itunes_url("us"), lambda: self._itunes_chart("us")),
+                collect("top100", "billboard", "Billboard Hot 100", self.HOT100_URL, lambda: self._billboard_chart(self.HOT100_URL)),
             ]
             sources["latin"] = [
                 collect("latin", "deezer", "Deezer Latin Chart", self.LATIN_URL, lambda: self._genre_chart(self.LATIN_URL, "Latin")),
                 collect("latin", "itunes", "iTunes Top 100 (Mexico)", self.itunes_url("mx"), lambda: self._itunes_chart("mx")),
+                collect("latin", "billboard", "Billboard Hot Latin Songs", self.LATIN_SONGS_URL, lambda: self._billboard_chart(self.LATIN_SONGS_URL)),
             ]
             sources["indian"] = [
                 collect("indian", "deezer", "Deezer Indian Chart", self.INDIAN_URL, lambda: self._genre_chart(self.INDIAN_URL, "Indian")),
