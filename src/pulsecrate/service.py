@@ -420,7 +420,7 @@ class LibraryService:
                 html_seen = False
                 for quality in ("1080p", "720p", "SD"):
                     ver = XTENDAMIX_VERSIONS[version][edit][quality]
-                    url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}"
+                    url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}&reset=true"
                     self._set_xtendamix_status(job_id, stage="downloading", percent=0,
                                                message=f"Downloading {label} ({index} of {total}, {quality}).")
                     request = Request(url, headers={
