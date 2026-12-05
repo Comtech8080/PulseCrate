@@ -156,18 +156,11 @@ class ChartService:
             tracks.append({"rank": rank, "artist": row[1].strip(), "title": row[2].strip()})
         return tracks
 
-    def _request_charts(self):
+    def _request_tables(self):
         parser = ChartTableParser()
         parser.feed(self._request(self.REQUEST_URL).decode("utf-8", errors="replace"))
         candidates = [(heading, self._table_tracks(rows)) for heading, rows in parser.tables]
-        candidates = [(heading, rows) for heading, rows in candidates if rows]
-        general = next((rows for heading, rows in candidates if "top 200" in heading.lower()), None)
-        if not general and candidates:
-            general = max((rows for _, rows in candidates), key=len)
-        wedding = next((rows for heading, rows in candidates if "wedding party" in heading.lower()), None)
-        if not general:
-            raise ValueError("The industry request chart returned no tracks")
-        return general[:100], (wedding or general)[:100]
+        return [(heading, rows) for heading, rows in candidates if rows]
 
     def _latin_request_chart(self):
         parser = ChartTableParser()
@@ -264,24 +257,53 @@ class ChartService:
             ]
             sources["latin_requested"] = [
                 collect("latin_requested", "wedj", "WeDJ/Gigbuilder Latin event requests", self.LATIN_REQUEST_URL, self._latin_request_chart),
+                collect("latin_requested", "itunes", "iTunes Top 100 (Mexico)", self.itunes_url("mx"), lambda: self._itunes_chart("mx")),
             ]
             sources["indian_requested"] = [
                 collect("indian_requested", "deezer", "Deezer Indian popularity chart (request proxy)", self.INDIAN_URL, lambda: self._genre_chart(self.INDIAN_URL, "Indian")),
+                collect("indian_requested", "itunes", "iTunes Top 100 (India)", self.itunes_url("in"), lambda: self._itunes_chart("in")),
             ]
             try:
-                general, wedding = self._request_charts()
+                tables = self._request_tables()
             except Exception as exc:
-                general = previous_rows("general", "djeventplanner")
-                wedding = previous_rows("wedding", "djeventplanner")
+                tables = []
                 errors.append(f"DJ Event Planner: {exc}")
-            sources["general"] = [{"key": "djeventplanner", "name": self.REQUEST_SOURCE, "url": self.REQUEST_SOURCE_URL, "rows": general}]
-            sources["wedding"] = [{"key": "djeventplanner", "name": self.REQUEST_SOURCE, "url": self.REQUEST_SOURCE_URL, "rows": wedding}]
+
+            def pick(*needles):
+                for heading, rows in tables:
+                    lower = heading.lower()
+                    if any(needle in lower for needle in needles):
+                        return rows[:100]
+                return []
+
+            def request_source(category, key, name, *needles):
+                rows = pick(*needles)
+                if not rows:
+                    rows = previous_rows(category, key)
+                return {"key": key, "name": name, "url": self.REQUEST_SOURCE_URL, "rows": rows}
+
+            sources["general"] = [
+                request_source("general", "top200", "DJ Event Planner — Top 200", "top 200"),
+                request_source("general", "d2020s", "DJ Event Planner — 2020's", "2020"),
+                request_source("general", "d2010s", "DJ Event Planner — 2010's", "2010"),
+                request_source("general", "d2000s", "DJ Event Planner — 2000's", "2000"),
+            ]
+            sources["wedding"] = [
+                request_source("wedding", "wedding_party", "DJ Event Planner — Wedding Party", "wedding party"),
+                request_source("wedding", "first_dance", "DJ Event Planner — First Dance", "first dance"),
+                request_source("wedding", "cake_cutting", "DJ Event Planner — Cake Cutting", "cake cutting"),
+                request_source("wedding", "last_dance", "DJ Event Planner — Last Dance", "last dance"),
+            ]
 
             top = next((source["rows"] for source in sources["top100"] if source["rows"]), [])
+            itunes_us = next((source["rows"] for source in sources["top100"] if source["key"] == "itunes"), [])
             for year in range(current_year, current_year - 5, -1):
                 key = f"year_{year}"
                 if year == current_year:
-                    sources[key] = [{"key": "deezer", "name": f"Deezer current chart ({year})", "url": self.TOP_URL, "rows": top[:100]}]
+                    sources[key] = [
+                        {"key": "deezer", "name": f"Deezer current chart ({year})", "url": self.TOP_URL, "rows": top[:100]},
+                        {"key": "itunes", "name": "iTunes Top 100 (US)", "url": self.itunes_url("us"), "rows": itunes_us[:100]},
+                    ]
                 else:
                     sources[key] = [collect(key, "billboard", f"Billboard Year-End Hot 100 ({year})", self.annual_url(year), lambda: self._annual_chart(year))]
 
