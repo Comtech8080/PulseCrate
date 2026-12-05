@@ -316,7 +316,7 @@ class LibraryService:
         version_map = {}
         for m in re.finditer(r'href="(/videos/ID/[a-f0-9]{24})/download\?ver=([^"]*)"', page, re.IGNORECASE):
             vid = re.search(r"([a-f0-9]{24})", m.group(1)).group(1)
-            code = XTENDAMIX_VER_TO_CODE.get(m.group(2).strip().upper())
+            code = XTENDAMIX_VER_TO_CODE.get(m.group(2).strip().lower())
             if code:
                 version_map.setdefault(vid, set()).add(code)
         slug_map = {}
