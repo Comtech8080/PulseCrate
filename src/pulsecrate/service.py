@@ -320,12 +320,22 @@ class LibraryService:
             if code:
                 version_map.setdefault(vid, set()).add(code)
         slug_map = {}
+        meta_map = {}
         for row_match in re.finditer(r'<tr[^>]*>.*?</tr>', page, re.IGNORECASE | re.DOTALL):
             row = row_match.group(0)
             vid_m = re.search(r'/videos/ID/([a-f0-9]{24})/download', row, re.IGNORECASE)
             slug_m = re.search(r'plinknew[^>]*title="([^"]*)"', row, re.IGNORECASE)
             if vid_m and slug_m:
-                slug_map[vid_m.group(1)] = html.unescape(slug_m.group(1))
+                vid = vid_m.group(1)
+                slug_map[vid] = html.unescape(slug_m.group(1))
+                genre_m = re.search(r'<td[^>]*class="Genre"[^>]*>([^<]*)', row, re.IGNORECASE)
+                year_m = re.search(r'<td[^>]*class="Year"[^>]*>([^<]*)', row, re.IGNORECASE)
+                bpm_m = re.search(r'<td[^>]*class="BPM"[^>]*>([^<]*)', row, re.IGNORECASE)
+                meta_map[vid] = {
+                    "genre": html.unescape(genre_m.group(1).strip()) if genre_m else "",
+                    "year": html.unescape(year_m.group(1).strip()) if year_m else "",
+                    "bpm": html.unescape(bpm_m.group(1).strip()) if bpm_m else "",
+                }
         found = {}
         for match in re.finditer(r'<a\s+[^>]*href="(/videos/ID/[a-f0-9]{24})[^"]*"[^>]*>(.*?)</a>', page, re.IGNORECASE | re.DOTALL):
             base = match.group(1)
@@ -351,10 +361,15 @@ class LibraryService:
             entry = found.get(video_id)
             if entry is None:
                 slug = slug_map.get(video_id)
-                found[video_id] = {"id": video_id, "title": title, "url": f"https://xtendamix.com/videos/ID/{video_id}", "versions": sorted(version_map.get(video_id) or list(XTENDAMIX_VERSION_CODES.keys())), "preview": f"https://file1g.xtm-srv.com/preview.php?video={slug}" if slug else ""}
+                meta = meta_map.get(video_id, {})
+                found[video_id] = {"id": video_id, "title": title, "url": f"https://xtendamix.com/videos/ID/{video_id}", "versions": sorted(version_map.get(video_id) or list(XTENDAMIX_VERSION_CODES.keys())), "preview": f"https://file1g.xtm-srv.com/preview.php?video={slug}" if slug else "", "genre": meta.get("genre", ""), "year": meta.get("year", ""), "bpm": meta.get("bpm", "")}
             elif len(title) > len(entry["title"]):
                 entry["title"] = title
-        return list(found.values())[:40]
+        downloads_remaining = None
+        dr_m = re.search(r'Downloads Remaining</h3>\s*<p>([\d,]+)</p>', page, re.IGNORECASE)
+        if dr_m:
+            downloads_remaining = int(dr_m.group(1).replace(",", ""))
+        return {"results": list(found.values())[:40], "downloads_remaining": downloads_remaining}
 
     def xtendamix_preview(self, video_id):
         video_id = str(video_id or "").strip()

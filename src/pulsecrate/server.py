@@ -264,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response({"connected": True})
             if parsed.path == "/api/xtendamix/search":
                 values = self.read_json()
-                return self.json_response({"results": self.app.service.xtendamix_search(values.get("query", ""))})
+                return self.json_response(self.app.service.xtendamix_search(values.get("query", "")))
             if parsed.path == "/api/xtendamix/preview":
                 values = self.read_json()
                 return self.json_response({"preview": self.app.service.xtendamix_preview(values.get("video_id", ""))})
