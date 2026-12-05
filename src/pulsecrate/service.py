@@ -83,6 +83,8 @@ class LibraryService:
         self._youtube_jobs = {}
         self._xtendamix_lock = threading.Lock()
         self._xtendamix_jobs = {}
+        self._xtendamix_queue = []
+        self._xtendamix_queue_running = False
         self._popularity_scan_lock = threading.Lock()
         self._popularity_scan_status = {
             "stage": "idle", "total": 0, "processed": 0, "checked": 0, "failed": 0,
@@ -407,16 +409,19 @@ class LibraryService:
         title = str(title or "").strip()[:300] or None
         artist = str(artist or "").strip()[:200] or None
         with self._xtendamix_lock:
-            if any(job.get("stage") in {"queued", "downloading", "importing"} for job in self._xtendamix_jobs.values()):
-                raise ValueError("Another Xtendamix download is already running")
+            active = any(job.get("stage") in {"queued", "downloading", "importing"} for job in self._xtendamix_jobs.values())
             job_id = uuid.uuid4().hex
             self._xtendamix_jobs[job_id] = {
                 "job_id": job_id, "stage": "queued", "percent": 0,
-                "message": "Xtendamix download queued.", "total": len(versions),
+                "message": "Queued behind another download." if active else "Xtendamix download queued.",
+                "total": len(versions),
                 "created_at": now(), "updated_at": now(),
             }
-        threading.Thread(target=self._run_xtendamix_download,
-                         args=(job_id, video_id, versions, title, artist), daemon=True).start()
+            self._xtendamix_queue.append((job_id, video_id, versions, title, artist))
+            started = not self._xtendamix_queue_running
+            self._xtendamix_queue_running = True
+        if started:
+            threading.Thread(target=self._run_xtendamix_queue, daemon=True).start()
         return self.xtendamix_download_status(job_id)
 
     def _run_xtendamix_download(self, job_id, video_id, versions, title, artist):
@@ -498,6 +503,18 @@ class LibraryService:
             self._set_xtendamix_status(job_id, stage="failed", message=str(exc), error=str(exc))
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def _run_xtendamix_queue(self):
+        try:
+            while True:
+                with self._xtendamix_lock:
+                    if not self._xtendamix_queue:
+                        break
+                    job_id, video_id, versions, title, artist = self._xtendamix_queue.pop(0)
+                self._run_xtendamix_download(job_id, video_id, versions, title, artist)
+        finally:
+            with self._xtendamix_lock:
+                self._xtendamix_queue_running = False
 
     def library_migration_status(self):
         with self._migration_lock:
