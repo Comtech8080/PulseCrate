@@ -415,8 +415,10 @@ class LibraryService:
                     self._set_xtendamix_status(job_id, stage="downloading", percent=0,
                                                message=f"Downloading {label} ({index} of {total}, {quality}).")
                     request = Request(url, headers={
-                        "User-Agent": "PulseCrate/1.0", "Cookie": cookie,
+                        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                        "Cookie": cookie,
                         "Accept": "video/*,application/octet-stream,*/*",
+                        "Referer": f"https://xtendamix.com/videos/ID/{video_id}",
                     })
                     try:
                         with urlopen(request, timeout=600) as response:
@@ -430,6 +432,8 @@ class LibraryService:
                     except (URLError, TimeoutError, OSError) as exc:
                         raise ValueError("Could not reach Xtendamix to download the video") from exc
                     if data:
+                        if data[:200].lstrip().lower().startswith((b"<!doctype", b"<html", b"<head", b"<meta")):
+                            raise ValueError("Xtendamix returned a web page instead of a video. The download link may be incorrect.")
                         break
                 if not data:
                     self._set_xtendamix_status(job_id, stage="downloading", percent=0,
