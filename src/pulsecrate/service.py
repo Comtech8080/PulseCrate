@@ -417,6 +417,7 @@ class LibraryService:
                 data = None
                 content_type = ""
                 disposition = ""
+                html_seen = False
                 for quality in ("1080p", "720p", "SD"):
                     ver = XTENDAMIX_VERSIONS[version][edit][quality]
                     url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}"
@@ -441,14 +442,13 @@ class LibraryService:
                         raise ValueError("Could not reach Xtendamix to download the video") from exc
                     if data:
                         if data[:200].lstrip().lower().startswith((b"<!doctype", b"<html", b"<head", b"<meta")):
-                            snippet = data[:1500].decode("utf-8", errors="replace")
-                            title = re.search(r"<title>(.*?)</title>", snippet, re.IGNORECASE | re.DOTALL)
-                            detail = f" ({title.group(1).strip()})" if title else ""
-                            raise ValueError(f"Xtendamix returned a web page instead of a video{detail}. URL: {url}")
-                        break
+                            html_seen = True
+                            data = None
+                        else:
+                            break
                 if not data:
-                    self._set_xtendamix_status(job_id, stage="downloading", percent=0,
-                                               message=f"Skipping {label} — not available.")
+                    message = f"Skipping {label} — not available (web page returned)." if html_seen else f"Skipping {label} — not available."
+                    self._set_xtendamix_status(job_id, stage="downloading", percent=0, message=message)
                     continue
                 filename = self._xtendamix_filename(disposition, content_type, video_id, vcode)
                 destination = work / filename
