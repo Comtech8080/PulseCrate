@@ -361,9 +361,13 @@ class LibraryService:
         except (URLError, TimeoutError, OSError) as exc:
             raise ValueError("Could not load the Xtendamix video page") from exc
         match = re.search(r'https?://[^"\'<> ]*preview\.php\?video=[^"\'<> ]*', page, re.IGNORECASE)
-        if not match:
-            raise ValueError("Could not find a preview for this video")
-        return html.unescape(match.group(0))
+        if match:
+            return html.unescape(match.group(0))
+        server = re.search(r'file1[a-z]\.xtm-srv\.com', page, re.IGNORECASE)
+        slug = re.search(r'preview\.php\?video=([^"\'<> ]*)', page, re.IGNORECASE)
+        if server and slug:
+            return f"https://{server.group(1)}/preview.php?video={html.unescape(slug.group(1))}"
+        raise ValueError("Could not find a preview for this video")
 
     def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None):
         video_id = str(video_id or "").strip()
