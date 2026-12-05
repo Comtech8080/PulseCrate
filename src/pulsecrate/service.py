@@ -270,7 +270,6 @@ class LibraryService:
         password = str(password or "").strip()
         if not email or not password:
             raise ValueError("Enter your Xtendamix email and password")
-        self.update_settings({"xtendamix_email": email, "xtendamix_password": password})
         jar = http.cookiejar.CookieJar()
         opener = build_opener(HTTPCookieProcessor(jar))
         data = urlencode({"login": email, "password": password}).encode()
@@ -279,16 +278,17 @@ class LibraryService:
         })
         try:
             with opener.open(request, timeout=30) as response:
-                response.read()
+                body = response.read().decode("utf-8", errors="replace")
+                final_url = response.geturl()
         except HTTPError as exc:
             raise ValueError("Xtendamix sign-in failed. Check your email and password.") from exc
         except (URLError, TimeoutError, OSError) as exc:
             raise ValueError("Could not reach Xtendamix to sign in") from exc
         cookies = [f"{c.name}={c.value}" for c in jar if c.name]
-        if not cookies:
-            raise ValueError("Xtendamix sign-in failed. Check your email and password.")
         cookie = "; ".join(cookies)
-        self.update_settings({"xtendamix_cookie": cookie})
+        if not cookie or final_url.rstrip("/").endswith("/login") or "Invalid login/password" in body:
+            raise ValueError("Xtendamix sign-in failed. Check your email and password.")
+        self.update_settings({"xtendamix_email": email, "xtendamix_password": password, "xtendamix_cookie": cookie})
         return cookie
 
     def _xtendamix_cookie(self):
@@ -436,7 +436,7 @@ class LibraryService:
                             snippet = data[:1500].decode("utf-8", errors="replace")
                             title = re.search(r"<title>(.*?)</title>", snippet, re.IGNORECASE | re.DOTALL)
                             detail = f" ({title.group(1).strip()})" if title else ""
-                            raise ValueError(f"Xtendamix returned a web page instead of a video{detail}. The download 'ver' code may be incorrect.")
+                            raise ValueError(f"Xtendamix returned a web page instead of a video{detail}. URL: {url}")
                         break
                 if not data:
                     self._set_xtendamix_status(job_id, stage="downloading", percent=0,
