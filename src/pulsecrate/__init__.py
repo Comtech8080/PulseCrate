@@ -1,3 +1,3 @@
 """PulseCrate server package."""
 
-__version__ = "1.2.81"
+__version__ = "1.2.82"
