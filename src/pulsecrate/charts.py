@@ -189,10 +189,30 @@ class ChartService:
             raise ValueError("The Latin event-request chart returned no tracks")
         return max(candidates, key=len)[:100]
 
+    @staticmethod
+    def itunes_url(country):
+        return f"https://rss.applemarketingtools.com/api/v2/{country}/music/most-played/100/songs.json"
+
+    def _itunes_chart(self, country):
+        payload = json.loads(self._request(self.itunes_url(country)).decode("utf-8"))
+        results = payload.get("feed", {}).get("results", [])
+        rows = []
+        for index, item in enumerate(results[:100], 1):
+            rows.append({
+                "rank": index,
+                "title": str(item.get("name") or "Unknown"),
+                "artist": str(item.get("artistName") or "Unknown"),
+                "artwork": str(item.get("artworkUrl100") or ""),
+                "preview": "",
+            })
+        if not rows:
+            raise ValueError("The iTunes chart returned no tracks")
+        return rows
+
     def load(self):
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
-            return value if isinstance(value.get("charts"), dict) else {}
+            return value if isinstance(value.get("sources"), dict) else {}
         except (OSError, ValueError, TypeError):
             return {}
 
@@ -207,72 +227,68 @@ class ChartService:
     def refresh(self):
         with self.lock:
             previous = self.load()
+            previous_sources = previous.get("sources", {})
             errors = []
-            try:
-                top = self._top_chart()
-            except Exception as exc:
-                top = previous.get("charts", {}).get("top100", [])
-                errors.append(f"Current chart: {exc}")
-            current_year = now().year
-            annual = {current_year: top[:100]}
-            for year in range(current_year - 1, current_year - 5, -1):
-                key = f"year_{year}"
+
+            def previous_rows(category, key):
+                entries = previous_sources.get(category, [])
+                if not isinstance(entries, list):
+                    return []
+                for source in entries:
+                    if source.get("key") == key:
+                        return source.get("rows", [])
+                return []
+
+            def collect(category, key, name, url, fetch):
                 try:
-                    annual[year] = self._annual_chart(year)
+                    rows = fetch()
                 except Exception as exc:
-                    annual[year] = previous.get("charts", {}).get(key, [])
-                    errors.append(f"{year} chart: {exc}")
+                    rows = previous_rows(category, key)
+                    errors.append(f"{name}: {exc}")
+                return {"key": key, "name": name, "url": url, "rows": rows}
+
+            current_year = now().year
+            sources = {}
+
+            sources["top100"] = [
+                collect("top100", "deezer", "Deezer Charts", self.TOP_URL, self._top_chart),
+                collect("top100", "itunes", "iTunes Top 100 (US)", self.itunes_url("us"), lambda: self._itunes_chart("us")),
+            ]
+            sources["latin"] = [
+                collect("latin", "deezer", "Deezer Latin Chart", self.LATIN_URL, lambda: self._genre_chart(self.LATIN_URL, "Latin")),
+                collect("latin", "itunes", "iTunes Top 100 (Mexico)", self.itunes_url("mx"), lambda: self._itunes_chart("mx")),
+            ]
+            sources["indian"] = [
+                collect("indian", "deezer", "Deezer Indian Chart", self.INDIAN_URL, lambda: self._genre_chart(self.INDIAN_URL, "Indian")),
+                collect("indian", "itunes", "iTunes Top 100 (India)", self.itunes_url("in"), lambda: self._itunes_chart("in")),
+            ]
+            sources["latin_requested"] = [
+                collect("latin_requested", "wedj", "WeDJ/Gigbuilder Latin event requests", self.LATIN_REQUEST_URL, self._latin_request_chart),
+            ]
+            sources["indian_requested"] = [
+                collect("indian_requested", "deezer", "Deezer Indian popularity chart (request proxy)", self.INDIAN_URL, lambda: self._genre_chart(self.INDIAN_URL, "Indian")),
+            ]
             try:
                 general, wedding = self._request_charts()
             except Exception as exc:
-                charts = previous.get("charts", {})
-                general, wedding = charts.get("general", []), charts.get("wedding", [])
-                errors.append(f"Request chart: {exc}")
-            genre_charts = {}
-            for key, label, url in (
-                ("latin", "Latin Top 100", self.LATIN_URL),
-                ("indian", "Indian Top 100", self.INDIAN_URL),
-            ):
-                try:
-                    genre_charts[key] = self._genre_chart(url, label)
-                except Exception as exc:
-                    genre_charts[key] = previous.get("charts", {}).get(key, [])
-                    errors.append(f"{label}: {exc}")
-            try:
-                latin_requested = self._latin_request_chart()
-            except Exception as exc:
-                latin_requested = previous.get("charts", {}).get("latin_requested", [])
-                errors.append(f"Latin Most Requested: {exc}")
-            indian_requested = genre_charts["indian"]
-            if not top and not general:
+                general = previous_rows("general", "djeventplanner")
+                wedding = previous_rows("wedding", "djeventplanner")
+                errors.append(f"DJ Event Planner: {exc}")
+            sources["general"] = [{"key": "djeventplanner", "name": self.REQUEST_SOURCE, "url": self.REQUEST_SOURCE_URL, "rows": general}]
+            sources["wedding"] = [{"key": "djeventplanner", "name": self.REQUEST_SOURCE, "url": self.REQUEST_SOURCE_URL, "rows": wedding}]
+
+            top = next((source["rows"] for source in sources["top100"] if source["rows"]), [])
+            for year in range(current_year, current_year - 5, -1):
+                key = f"year_{year}"
+                if year == current_year:
+                    sources[key] = [{"key": "deezer", "name": f"Deezer current chart ({year})", "url": self.TOP_URL, "rows": top[:100]}]
+                else:
+                    sources[key] = [collect(key, "billboard", f"Billboard Year-End Hot 100 ({year})", self.annual_url(year), lambda: self._annual_chart(year))]
+
+            if not any(source["rows"] for source in sources.get("top100", [])) and not any(source["rows"] for source in sources.get("general", [])):
                 raise ValueError("No chart source was available and there is no cached chart data")
-            refreshed = now().isoformat()
-            result = {
-                "updated_at": refreshed, "errors": errors,
-                "charts": {
-                    **{f"year_{year}": rows for year, rows in annual.items()},
-                    "top100": top[:100],
-                    "latin": genre_charts["latin"], "indian": genre_charts["indian"],
-                    "latin_requested": latin_requested, "indian_requested": indian_requested,
-                    "general": general, "wedding": wedding,
-                },
-                "sources": {
-                    **{
-                        f"year_{year}": {
-                            "name": f"Deezer current chart ({year})" if year == current_year else f"Billboard Year-End Hot 100 ({year})",
-                            "url": self.TOP_URL if year == current_year else self.annual_url(year),
-                        }
-                        for year in annual
-                    },
-                    "top100": {"name": "Deezer Charts", "url": self.TOP_URL},
-                    "latin": {"name": "Deezer Latin Chart", "url": self.LATIN_URL},
-                    "indian": {"name": "Deezer Indian Chart", "url": self.INDIAN_URL},
-                    "latin_requested": {"name": "WeDJ/Gigbuilder Latin event requests", "url": self.LATIN_REQUEST_URL},
-                    "indian_requested": {"name": "Deezer Indian popularity chart (request proxy)", "url": self.INDIAN_URL},
-                    "general": {"name": self.REQUEST_SOURCE, "url": self.REQUEST_SOURCE_URL},
-                    "wedding": {"name": self.REQUEST_SOURCE, "url": self.REQUEST_SOURCE_URL},
-                },
-            }
+
+            result = {"updated_at": now().isoformat(), "errors": errors, "sources": sources}
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.path.with_suffix(".tmp")
             temporary.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -282,7 +298,7 @@ class ChartService:
     def get(self):
         cache = self.load()
         if not cache:
-            return {"updated_at": None, "refreshing": True, "charts": {}, "sources": {}, "errors": []}
+            return {"updated_at": None, "refreshing": True, "sources": {}, "errors": []}
         cache["refreshing"] = self.stale(cache)
         return cache
 
