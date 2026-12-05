@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/progress.css">
 </head>
 <body>
+  <div id="update-banner" class="update-banner" hidden><span>⬆ A PulseCrate update is available.</span><button type="button" id="update-banner-open">Open update check</button></div>
   <aside class="sidebar">
     <div class="brand"><b>P</b><span>PulseCrate</span></div>
     <p>LIBRARY</p>
@@ -186,26 +187,13 @@
         </section>
         <section class="settings-panel" data-settings-panel="package" hidden>
           <div class="settings-section-heading"><span class="settings-icon">⬆</span><div><h3>Package Manager</h3><p>Install, download, or restore PulseCrate versions.</p></div><span class="version-pill" id="installed-version">Version …</span></div>
-          <nav class="package-tabs" aria-label="Package Manager sections"><button type="button" class="selected" data-package-tab="upgrade">Install upgrade</button><button type="button" data-package-tab="updates">Check for updates</button><button type="button" data-package-tab="history">Saved versions</button></nav>
           <div class="package-layout">
-            <section class="package-card package-upgrade-card selected" data-package-panel="upgrade">
-              <div class="package-card-heading"><span class="settings-icon">⬆</span><div><h3>Install an upgrade</h3><p>Upload a verified PulseCrate Debian package.</p></div></div>
-              <div class="package-status"><i id="package-status-icon">✓</i><span><b id="package-status-title">Checking status</b><small id="package-status-message">Reading the installed PulseCrate version.</small></span></div>
-              <label class="package-drop" id="package-drop-zone">PulseCrate package<input id="package-file" type="file" accept=".deb,application/vnd.debian.binary-package"><b>Drop a PulseCrate .deb package here</b><small>Or click to browse. It will be validated before installation.</small></label>
-              <div class="progress-track package-progress" id="package-progress-track" hidden><i id="package-progress"></i></div>
-              <div class="package-details" id="package-details" hidden></div>
-              <details id="package-log-wrap" hidden><summary>Installation log</summary><pre id="package-log"></pre></details>
-              <div class="package-warning"><b>Your library is preserved</b><span>Installing an upgrade restarts PulseCrate but keeps its database, settings, and media.</span></div>
-              <div class="package-footer"><button type="button" class="primary" id="install-package" disabled>Install upgrade</button></div>
-            </section>
-            <section class="package-card package-updates-card" data-package-panel="updates" hidden>
+            <section class="package-card package-updates-card" data-package-panel="updates">
               <div class="package-card-heading"><span class="settings-icon">↓</span><div><h3>Check for updates</h3><p>Production and Beta releases from the PulseCrate GitHub repository.</p></div></div>
               <div class="updates-toolbar"><select id="update-channel"><option value="both">Production + Beta</option><option value="production">Production only</option><option value="beta">Beta only</option></select><button type="button" id="check-updates" class="primary">Check for updates</button></div>
               <div id="updates-list" class="updates-list"><div class="empty">Click "Check for updates" to list available releases.</div></div>
-            </section>
-            <section class="package-card package-history" data-package-panel="history" hidden>
-              <div class="package-history-heading"><div><h3>Saved versions</h3><p>The five newest packages are shown.</p></div><button type="button" id="refresh-package-history">↻ Refresh</button></div>
-              <div id="package-history-list" class="package-history-list">Loading saved versions…</div>
+              <div class="package-status"><i id="package-status-icon">✓</i><span><b id="package-status-title">Up to date</b><small id="package-status-message"></small></span></div>
+              <label class="banner-toggle"><input type="checkbox" id="show-update-banner" checked><span>Show an update-available banner on the main page</span></label>
             </section>
           </div>
         </section>

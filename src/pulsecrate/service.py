@@ -841,6 +841,7 @@ class LibraryService:
             "xtendamix_cookie": self.config.get("xtendamix_cookie", ""),
             "xtendamix_email": self.config.get("xtendamix_email", ""),
             "xtendamix_password": self.config.get("xtendamix_password", ""),
+            "show_update_banner": bool(self.config.get("show_update_banner", True)),
         }
         for row in self.db.execute("SELECT key, value_json FROM settings"):
             result[row["key"]] = json.loads(row["value_json"])
@@ -862,6 +863,7 @@ class LibraryService:
             "spotify_client_id", "spotify_redirect_uri",
             "xtendamix_cookie",
             "xtendamix_email", "xtendamix_password",
+            "show_update_banner",
         }
         for key, value in values.items():
             if key not in allowed:
@@ -872,6 +874,8 @@ class LibraryService:
                 value = max(0, min(100, int(value)))
             if key == "max_genres":
                 value = max(1, min(20, int(value)))
+            if key == "show_update_banner":
+                value = bool(value)
             if key == "http_port":
                 value = int(value)
                 if value < 1 or value > 65535:
