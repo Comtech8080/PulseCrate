@@ -433,7 +433,10 @@ class LibraryService:
                         raise ValueError("Could not reach Xtendamix to download the video") from exc
                     if data:
                         if data[:200].lstrip().lower().startswith((b"<!doctype", b"<html", b"<head", b"<meta")):
-                            raise ValueError("Xtendamix returned a web page instead of a video. The download link may be incorrect.")
+                            snippet = data[:1500].decode("utf-8", errors="replace")
+                            title = re.search(r"<title>(.*?)</title>", snippet, re.IGNORECASE | re.DOTALL)
+                            detail = f" ({title.group(1).strip()})" if title else ""
+                            raise ValueError(f"Xtendamix returned a web page instead of a video{detail}. The download 'ver' code may be incorrect.")
                         break
                 if not data:
                     self._set_xtendamix_status(job_id, stage="downloading", percent=0,
