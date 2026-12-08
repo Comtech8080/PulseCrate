@@ -79,6 +79,7 @@ class ChartService:
     XTENDAMIX_ALLTIME_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=newest"
     XTENDAMIX_ALLTIME_OLDEST_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=oldest"
     XTENDAMIX_ALLTIME_GENRE_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=genre"
+    XTENDAMIX_ALLTIME_BPM_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=bpm"
 
     @staticmethod
     def annual_url(year):
@@ -336,6 +337,7 @@ class ChartService:
                 collect("xtendamix", "all_time", "Xtendamix — All Time (Year Newest)", self.XTENDAMIX_ALLTIME_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_CHART_URL)),
                 collect("xtendamix", "all_time_oldest", "Xtendamix — All Time (Year Oldest)", self.XTENDAMIX_ALLTIME_OLDEST_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_OLDEST_CHART_URL)),
                 collect("xtendamix", "all_time_genre", "Xtendamix — All Time (Genre)", self.XTENDAMIX_ALLTIME_GENRE_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_GENRE_CHART_URL)),
+                collect("xtendamix", "all_time_bpm", "Xtendamix — All Time (BPM)", self.XTENDAMIX_ALLTIME_BPM_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_BPM_CHART_URL)),
             ]
             try:
                 tables = self._request_tables()
