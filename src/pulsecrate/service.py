@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .db import connect, track_dict
@@ -377,11 +377,35 @@ class LibraryService:
         query = " ".join(filter(None, [str(artist or "").strip(), str(title or "").strip()]))
         if len(query) < 2:
             return {"count": 0}
+        key = re.sub(r"[^a-z0-9]+", "", query.lower())
+        cache_path = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix-count-cache.json"
+        try:
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            if not isinstance(cache, dict):
+                cache = {}
+        except (OSError, ValueError):
+            cache = {}
+        entry = cache.get(key)
+        if isinstance(entry, dict) and entry.get("count") is not None:
+            try:
+                updated = datetime.fromisoformat(entry.get("updated_at", ""))
+                if datetime.now(timezone.utc) - updated < timedelta(days=7):
+                    return {"count": int(entry.get("count", 0))}
+            except (ValueError, TypeError):
+                pass
+        count = 0
         try:
             result = self.xtendamix_search(query)
-            return {"count": len(result.get("results", []))}
+            count = len(result.get("results", []))
         except Exception:
-            return {"count": 0}
+            count = 0
+        cache[key] = {"count": count, "updated_at": now()}
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(cache, ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        return {"count": count}
 
     def xtendamix_preview(self, video_id):
         video_id = str(video_id or "").strip()
