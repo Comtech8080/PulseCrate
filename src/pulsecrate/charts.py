@@ -76,6 +76,7 @@ class ChartService:
     LATIN_SONGS_URL = "https://www.billboard.com/charts/latin-songs/"
     XTENDAMIX_CHART_URL = "https://xtendamix.com/videos/charts?range=7"
     XTENDAMIX_MONTH_CHART_URL = "https://xtendamix.com/videos/charts?range=30"
+    XTENDAMIX_ALLTIME_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=newest"
 
     @staticmethod
     def annual_url(year):
@@ -329,6 +330,7 @@ class ChartService:
             sources["xtendamix"] = [
                 collect("xtendamix", "last_week", "Xtendamix — Last Week's Top Downloads", self.XTENDAMIX_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_CHART_URL)),
                 collect("xtendamix", "last_month", "Xtendamix — Last Month's Top Downloads", self.XTENDAMIX_MONTH_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_MONTH_CHART_URL)),
+                collect("xtendamix", "all_time", "Xtendamix — All Time (Year Newest)", self.XTENDAMIX_ALLTIME_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_CHART_URL)),
             ]
             try:
                 tables = self._request_tables()
