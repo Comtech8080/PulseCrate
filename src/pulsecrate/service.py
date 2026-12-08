@@ -246,6 +246,16 @@ class LibraryService:
             current = self._xtendamix_jobs.get(job_id, {})
             self._xtendamix_jobs[job_id] = {**current, **values, "updated_at": now()}
 
+    def _set_xtendamix_version_status(self, job_id, index, stage):
+        """Update one version's status within an Xtendamix download job."""
+        with self._xtendamix_lock:
+            current = self._xtendamix_jobs.get(job_id, {})
+            stages = list(current.get("version_stages", []))
+            if 0 <= index < len(stages):
+                stages[index] = stage
+            self._xtendamix_jobs[job_id] = {**current, "version_stages": stages,
+                                            "current": index + 1, "updated_at": now()}
+
     @staticmethod
     def _xtendamix_edits(version, edit):
         if version == "Remix":
@@ -510,13 +520,18 @@ class LibraryService:
             raise ValueError("Choose at least one version to download")
         title = str(title or "").strip()[:300] or None
         artist = str(artist or "").strip()[:200] or None
+        labels = []
+        for vcode in versions:
+            version, edit = XTENDAMIX_VERSION_CODES[vcode]
+            labels.append("Remix Service" if version == "Remix" else f"{edit} {version}")
         with self._xtendamix_lock:
             active = any(job.get("stage") in {"queued", "downloading", "importing"} for job in self._xtendamix_jobs.values())
             job_id = uuid.uuid4().hex
             self._xtendamix_jobs[job_id] = {
                 "job_id": job_id, "stage": "queued", "percent": 0,
                 "message": "Queued behind another download." if active else "Xtendamix download queued.",
-                "total": len(versions),
+                "total": len(versions), "current": 0,
+                "versions": labels, "version_stages": ["queued"] * len(labels),
                 "created_at": now(), "updated_at": now(),
             }
             self._xtendamix_queue.append((job_id, video_id, versions, title, artist))
@@ -536,6 +551,7 @@ class LibraryService:
             for index, vcode in enumerate(versions, 1):
                 version, edit = XTENDAMIX_VERSION_CODES[vcode]
                 label = "Remix Service" if version == "Remix" else f"{edit} {version}"
+                self._set_xtendamix_version_status(job_id, index - 1, "downloading")
                 data = None
                 content_type = ""
                 disposition = ""
@@ -592,6 +608,7 @@ class LibraryService:
                 if not data:
                     message = f"Skipping {label} — not available (web page returned)." if html_seen else f"Skipping {label} — not available."
                     self._set_xtendamix_status(job_id, stage="downloading", percent=0, message=message)
+                    self._set_xtendamix_version_status(job_id, index - 1, "skipped")
                     continue
                 filename = self._xtendamix_filename(disposition, content_type, video_id, vcode)
                 destination = work / filename
@@ -603,6 +620,7 @@ class LibraryService:
                 import_title = f"{import_title} ({label})"
                 with destination.open("rb") as source:
                     track = self.import_file(filename, source, title=import_title, artist=artist)
+                self._set_xtendamix_version_status(job_id, index - 1, "complete")
             if track is None:
                 raise ValueError("None of the selected versions were available to download")
             self._set_xtendamix_status(job_id, stage="complete", percent=100,
