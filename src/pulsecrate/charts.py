@@ -261,9 +261,13 @@ class ChartService:
             artist_m = re.search(r'<td[^>]*class="Artist"[^>]*>\s*<a[^>]*>(.*?)</a>', row, re.IGNORECASE | re.DOTALL)
             artist = html.unescape(re.sub(r"<[^>]+>", "", artist_m.group(1))).strip() if artist_m else ""
             title = html.unescape(re.sub(r"<[^>]+>", "", track_m.group(1))).strip()
+            vid_m = re.search(r'/videos/ID/([a-f0-9]{24})/download', row, re.IGNORECASE)
+            slug_m = re.search(r'plinknew[^>]*title="([^"]*)"', row, re.IGNORECASE)
+            video_id = vid_m.group(1) if vid_m else ""
+            preview = f"https://file1g.xtm-srv.com/preview.php?video={html.unescape(slug_m.group(1))}" if slug_m else ""
             rank += 1
             rows.append({"rank": rank, "artist": artist, "title": title,
-                         "artwork": "", "preview": ""})
+                         "artwork": "", "preview": preview, "video_id": video_id})
         if not rows:
             raise ValueError("The Xtendamix chart returned no tracks")
         return rows
