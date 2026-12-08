@@ -385,7 +385,8 @@ class LibraryService:
         if dr_m:
             downloads_remaining = int(dr_m.group(1).replace(",", ""))
         return {"results": list(found.values())[:40], "downloads_remaining": downloads_remaining,
-                "used_today": self._xtendamix_used_today(), "used_week": self._xtendamix_used_week()}
+                "used_today": self._xtendamix_used_today(), "used_week": self._xtendamix_used_week(),
+                "used_month": self._xtendamix_used_month()}
 
     def _xtendamix_usage_path(self):
         return Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix-usage.json"
@@ -418,14 +419,20 @@ class LibraryService:
         today = datetime.now().strftime("%Y-%m-%d")
         return self._xtendamix_usage_data().get(today, 0)
 
-    def _xtendamix_used_week(self):
+    def _xtendamix_used_since(self, days):
         data = self._xtendamix_usage_data()
         today = datetime.now().date()
         total = 0
-        for offset in range(7):
+        for offset in range(days):
             day = (today - timedelta(days=offset)).strftime("%Y-%m-%d")
             total += data.get(day, 0)
         return total
+
+    def _xtendamix_used_week(self):
+        return self._xtendamix_used_since(7)
+
+    def _xtendamix_used_month(self):
+        return self._xtendamix_used_since(30)
 
     def _record_xtendamix_download(self):
         path = self._xtendamix_usage_path()
