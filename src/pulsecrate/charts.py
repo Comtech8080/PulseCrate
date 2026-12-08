@@ -249,16 +249,17 @@ class ChartService:
         if not results_m:
             raise ValueError("The Xtendamix chart returned no tracks")
         rows = []
+        rank = 0
         for row_match in re.finditer(r"<tr[^>]*>(.*?)</tr>", results_m.group(0), re.IGNORECASE | re.DOTALL):
             row = row_match.group(1)
-            rank_m = re.search(r"<td[^>]*>\s*(\d+)\s*</td>", row)
             track_m = re.search(r'<td[^>]*class="Track"[^>]*>\s*(.*?)\s*</td>', row, re.IGNORECASE | re.DOTALL)
-            if not rank_m or not track_m:
+            if not track_m:
                 continue
             artist_m = re.search(r'<td[^>]*class="Artist"[^>]*>\s*<a[^>]*>(.*?)</a>', row, re.IGNORECASE | re.DOTALL)
             artist = html.unescape(re.sub(r"<[^>]+>", "", artist_m.group(1))).strip() if artist_m else ""
             title = html.unescape(re.sub(r"<[^>]+>", "", track_m.group(1))).strip()
-            rows.append({"rank": int(rank_m.group(1)), "artist": artist, "title": title,
+            rank += 1
+            rows.append({"rank": rank, "artist": artist, "title": title,
                          "artwork": "", "preview": ""})
         if not rows:
             raise ValueError("The Xtendamix chart returned no tracks")
