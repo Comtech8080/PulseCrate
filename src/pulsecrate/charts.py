@@ -266,7 +266,7 @@ class ChartService:
                          "artwork": "", "preview": ""})
         if not rows:
             raise ValueError("The Xtendamix chart returned no tracks")
-        return rows[:100]
+        return rows
 
     def load(self):
         try:
