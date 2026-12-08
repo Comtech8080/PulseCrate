@@ -898,15 +898,21 @@ class LibraryService:
         return [track_dict(row) for row in self.db.execute(sql, args)]
 
     def get_settings(self):
+        def safe_int(value, default):
+            try:
+                return int(value)
+            except (ValueError, TypeError):
+                return default
+
         result = {
-            "http_port": int(self.config.get("port", 80)),
+            "http_port": safe_int(self.config.get("port", 80), 80),
             "genre_mode": self.config.get("genre_mode", "apply_after_approval"),
-            "genre_confidence": int(self.config.get("genre_confidence", 80)),
-            "secondary_genre_confidence": int(self.config.get("secondary_genre_confidence", 70)),
-            "max_genres": int(self.config.get("max_genres", 5)),
+            "genre_confidence": safe_int(self.config.get("genre_confidence", 80), 80),
+            "secondary_genre_confidence": safe_int(self.config.get("secondary_genre_confidence", 70), 70),
+            "max_genres": safe_int(self.config.get("max_genres", 5), 5),
             "existing_genres": self.config.get("existing_genres", "merge"),
             "popularity_mode": self.config.get("popularity_mode", "automatic"),
-            "popularity_threshold": int(self.config.get("popularity_threshold", 70)),
+            "popularity_threshold": safe_int(self.config.get("popularity_threshold", 70), 70),
             "popularity_region": self.config.get("popularity_region", "US / Canada"),
             "active_drive_path": self.config.get("active_drive_path", ""),
             "drive_mappings": {},
@@ -918,7 +924,15 @@ class LibraryService:
             "show_update_banner": bool(self.config.get("show_update_banner", True)),
         }
         for row in self.db.execute("SELECT key, value_json FROM settings"):
-            result[row["key"]] = json.loads(row["value_json"])
+            try:
+                result[row["key"]] = json.loads(row["value_json"])
+            except (ValueError, TypeError):
+                continue
+        result["http_port"] = safe_int(result.get("http_port"), 80)
+        result["genre_confidence"] = safe_int(result.get("genre_confidence"), 80)
+        result["secondary_genre_confidence"] = safe_int(result.get("secondary_genre_confidence"), 70)
+        result["max_genres"] = safe_int(result.get("max_genres"), 5)
+        result["popularity_threshold"] = safe_int(result.get("popularity_threshold"), 70)
         if result["popularity_region"] in {"Canada", "US/Canada", "USA / Canada"}:
             result["popularity_region"] = "US / Canada"
         if result["popularity_mode"] not in {"automatic", "manual"}:
