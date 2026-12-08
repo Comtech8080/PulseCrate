@@ -74,14 +74,16 @@ class ChartService:
     REQUEST_SOURCE_URL = "https://www.djeventplanner.com/mostrequested.htm"
     HOT100_URL = "https://www.billboard.com/charts/hot-100/"
     LATIN_SONGS_URL = "https://www.billboard.com/charts/latin-songs/"
+    XTENDAMIX_CHART_URL = "https://xtendamix.com/videos/charts?range=7"
 
     @staticmethod
     def annual_url(year):
         return f"https://en.wikipedia.org/wiki/Billboard_Year-End_Hot_100_singles_of_{year}"
 
-    def __init__(self, data_dir, opener=urlopen):
+    def __init__(self, data_dir, opener=urlopen, cookie_getter=None):
         self.path = Path(data_dir) / "chart-cache.json"
         self.opener = opener
+        self.cookie_getter = cookie_getter
         self.lock = threading.RLock()
 
     def _request(self, url):
@@ -228,6 +230,38 @@ class ChartService:
             raise ValueError("The Billboard chart returned no tracks")
         return rows[:100]
 
+    def _xtendamix_chart(self):
+        cookie = ""
+        if self.cookie_getter:
+            try:
+                cookie = str(self.cookie_getter() or "").strip()
+            except Exception:
+                cookie = ""
+        headers = {"User-Agent": "Mozilla/5.0 (PulseCrate)"}
+        if cookie:
+            headers["Cookie"] = cookie
+        request = Request(self.XTENDAMIX_CHART_URL, headers=headers)
+        with self.opener(request, timeout=40) as response:
+            page = response.read().decode("utf-8", errors="replace")
+        results_m = re.search(r'<table[^>]*id="results".*?</table>', page, re.IGNORECASE | re.DOTALL)
+        if not results_m:
+            raise ValueError("The Xtendamix chart returned no tracks")
+        rows = []
+        for row_match in re.finditer(r"<tr[^>]*>(.*?)</tr>", results_m.group(0), re.IGNORECASE | re.DOTALL):
+            row = row_match.group(1)
+            rank_m = re.search(r"<td[^>]*>\s*(\d+)\s*</td>", row)
+            track_m = re.search(r'<td[^>]*class="Track"[^>]*>\s*(.*?)\s*</td>', row, re.IGNORECASE | re.DOTALL)
+            if not rank_m or not track_m:
+                continue
+            artist_m = re.search(r'<td[^>]*class="Artist"[^>]*>\s*<a[^>]*>(.*?)</a>', row, re.IGNORECASE | re.DOTALL)
+            artist = html.unescape(re.sub(r"<[^>]+>", "", artist_m.group(1))).strip() if artist_m else ""
+            title = html.unescape(re.sub(r"<[^>]+>", "", track_m.group(1))).strip()
+            rows.append({"rank": int(rank_m.group(1)), "artist": artist, "title": title,
+                         "artwork": "", "preview": ""})
+        if not rows:
+            raise ValueError("The Xtendamix chart returned no tracks")
+        return rows[:100]
+
     def load(self):
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
@@ -290,6 +324,9 @@ class ChartService:
             sources["indian_requested"] = [
                 collect("indian_requested", "deezer", "Deezer Indian popularity chart (request proxy)", self.INDIAN_URL, lambda: self._genre_chart(self.INDIAN_URL, "Indian")),
                 collect("indian_requested", "itunes", "iTunes Top 100 (India)", self.itunes_url("in"), lambda: self._itunes_chart("in")),
+            ]
+            sources["xtendamix"] = [
+                collect("xtendamix", "last_week", "Xtendamix — Last Week's Top Downloads", self.XTENDAMIX_CHART_URL, self._xtendamix_chart),
             ]
             try:
                 tables = self._request_tables()

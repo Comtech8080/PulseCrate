@@ -303,6 +303,12 @@ class LibraryService:
         self.update_settings({"xtendamix_email": email, "xtendamix_password": password, "xtendamix_cookie": cookie})
         return cookie
 
+    def xtendamix_cached_cookie(self):
+        try:
+            return str(self.get_settings().get("xtendamix_cookie") or "").strip()
+        except Exception:
+            return ""
+
     def _xtendamix_cookie(self):
         cookie = str(self.get_settings().get("xtendamix_cookie") or "").strip()
         if cookie:

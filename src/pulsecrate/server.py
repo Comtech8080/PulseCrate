@@ -29,7 +29,8 @@ class App:
         self.db = connect(config["database"])
         migrate(self.db, migration_dir)
         self.service = LibraryService(self.db, config)
-        self.charts = ChartService(config.get("data_dir") or Path(config["incoming_dir"]).parent)
+        self.charts = ChartService(config.get("data_dir") or Path(config["incoming_dir"]).parent,
+                                   cookie_getter=self.service.xtendamix_cached_cookie)
         self.spotify = SpotifyService(config.get("data_dir") or Path(config["incoming_dir"]).parent)
         self.lock = threading.RLock()
         threading.Thread(target=self.charts.refresh_if_due, daemon=True).start()
