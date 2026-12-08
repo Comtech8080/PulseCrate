@@ -373,6 +373,16 @@ class LibraryService:
             downloads_remaining = int(dr_m.group(1).replace(",", ""))
         return {"results": list(found.values())[:40], "downloads_remaining": downloads_remaining}
 
+    def xtendamix_count(self, title, artist):
+        query = " ".join(filter(None, [str(artist or "").strip(), str(title or "").strip()]))
+        if len(query) < 2:
+            return {"count": 0}
+        try:
+            result = self.xtendamix_search(query)
+            return {"count": len(result.get("results", []))}
+        except Exception:
+            return {"count": 0}
+
     def xtendamix_preview(self, video_id):
         video_id = str(video_id or "").strip()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
