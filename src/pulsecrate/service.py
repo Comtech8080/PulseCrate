@@ -385,35 +385,56 @@ class LibraryService:
         if dr_m:
             downloads_remaining = int(dr_m.group(1).replace(",", ""))
         return {"results": list(found.values())[:40], "downloads_remaining": downloads_remaining,
-                "used_today": self._xtendamix_used_today()}
+                "used_today": self._xtendamix_used_today(), "used_week": self._xtendamix_used_week()}
 
     def _xtendamix_usage_path(self):
         return Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix-usage.json"
 
-    def _xtendamix_used_today(self):
+    def _xtendamix_usage_data(self):
         path = self._xtendamix_usage_path()
-        today = datetime.now().strftime("%Y-%m-%d")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("date") == today:
-                return int(data.get("count", 0))
-        except (OSError, ValueError, TypeError):
-            pass
-        return 0
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        # Migrate the old single-day format {"date": "...", "count": N}.
+        if "date" in data:
+            try:
+                return {str(data["date"]): int(data.get("count", 0))}
+            except (ValueError, TypeError):
+                return {}
+        # Flat per-day format: {"YYYY-MM-DD": count}.
+        out = {}
+        for key, value in data.items():
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(key)):
+                try:
+                    out[str(key)] = int(value)
+                except (ValueError, TypeError):
+                    continue
+        return out
+
+    def _xtendamix_used_today(self):
+        today = datetime.now().strftime("%Y-%m-%d")
+        return self._xtendamix_usage_data().get(today, 0)
+
+    def _xtendamix_used_week(self):
+        data = self._xtendamix_usage_data()
+        today = datetime.now().date()
+        total = 0
+        for offset in range(7):
+            day = (today - timedelta(days=offset)).strftime("%Y-%m-%d")
+            total += data.get(day, 0)
+        return total
 
     def _record_xtendamix_download(self):
         path = self._xtendamix_usage_path()
         today = datetime.now().strftime("%Y-%m-%d")
         try:
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(data, dict):
-                    data = {}
-            except (OSError, ValueError):
-                data = {}
-            if data.get("date") != today:
-                data = {"date": today, "count": 0}
-            data["count"] = int(data.get("count", 0)) + 1
+            data = self._xtendamix_usage_data()
+            data[today] = data.get(today, 0) + 1
+            cutoff = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+            data = {day: count for day, count in data.items() if day >= cutoff}
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
         except OSError:
