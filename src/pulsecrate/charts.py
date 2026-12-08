@@ -78,6 +78,7 @@ class ChartService:
     XTENDAMIX_MONTH_CHART_URL = "https://xtendamix.com/videos/charts?range=30"
     XTENDAMIX_ALLTIME_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=newest"
     XTENDAMIX_ALLTIME_OLDEST_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=oldest"
+    XTENDAMIX_ALLTIME_GENRE_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=genre"
 
     @staticmethod
     def annual_url(year):
@@ -334,6 +335,7 @@ class ChartService:
                 collect("xtendamix", "last_month", "Xtendamix — Last Month's Top Downloads", self.XTENDAMIX_MONTH_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_MONTH_CHART_URL)),
                 collect("xtendamix", "all_time", "Xtendamix — All Time (Year Newest)", self.XTENDAMIX_ALLTIME_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_CHART_URL)),
                 collect("xtendamix", "all_time_oldest", "Xtendamix — All Time (Year Oldest)", self.XTENDAMIX_ALLTIME_OLDEST_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_OLDEST_CHART_URL)),
+                collect("xtendamix", "all_time_genre", "Xtendamix — All Time (Genre)", self.XTENDAMIX_ALLTIME_GENRE_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_GENRE_CHART_URL)),
             ]
             try:
                 tables = self._request_tables()
