@@ -75,6 +75,7 @@ class ChartService:
     HOT100_URL = "https://www.billboard.com/charts/hot-100/"
     LATIN_SONGS_URL = "https://www.billboard.com/charts/latin-songs/"
     XTENDAMIX_CHART_URL = "https://xtendamix.com/videos/charts?range=7"
+    XTENDAMIX_MONTH_CHART_URL = "https://xtendamix.com/videos/charts?range=30"
 
     @staticmethod
     def annual_url(year):
@@ -230,7 +231,7 @@ class ChartService:
             raise ValueError("The Billboard chart returned no tracks")
         return rows[:100]
 
-    def _xtendamix_chart(self):
+    def _xtendamix_chart(self, url):
         cookie = ""
         if self.cookie_getter:
             try:
@@ -240,7 +241,7 @@ class ChartService:
         headers = {"User-Agent": "Mozilla/5.0 (PulseCrate)"}
         if cookie:
             headers["Cookie"] = cookie
-        request = Request(self.XTENDAMIX_CHART_URL, headers=headers)
+        request = Request(url, headers=headers)
         with self.opener(request, timeout=40) as response:
             page = response.read().decode("utf-8", errors="replace")
         results_m = re.search(r'<table[^>]*id="results".*?</table>', page, re.IGNORECASE | re.DOTALL)
@@ -326,7 +327,8 @@ class ChartService:
                 collect("indian_requested", "itunes", "iTunes Top 100 (India)", self.itunes_url("in"), lambda: self._itunes_chart("in")),
             ]
             sources["xtendamix"] = [
-                collect("xtendamix", "last_week", "Xtendamix — Last Week's Top Downloads", self.XTENDAMIX_CHART_URL, self._xtendamix_chart),
+                collect("xtendamix", "last_week", "Xtendamix — Last Week's Top Downloads", self.XTENDAMIX_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_CHART_URL)),
+                collect("xtendamix", "last_month", "Xtendamix — Last Month's Top Downloads", self.XTENDAMIX_MONTH_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_MONTH_CHART_URL)),
             ]
             try:
                 tables = self._request_tables()
