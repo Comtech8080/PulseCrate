@@ -384,7 +384,40 @@ class LibraryService:
         dr_m = re.search(r'Downloads Remaining</h3>\s*<p>([\d,]+)</p>', page, re.IGNORECASE)
         if dr_m:
             downloads_remaining = int(dr_m.group(1).replace(",", ""))
-        return {"results": list(found.values())[:40], "downloads_remaining": downloads_remaining}
+        return {"results": list(found.values())[:40], "downloads_remaining": downloads_remaining,
+                "used_today": self._xtendamix_used_today()}
+
+    def _xtendamix_usage_path(self):
+        return Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix-usage.json"
+
+    def _xtendamix_used_today(self):
+        path = self._xtendamix_usage_path()
+        today = datetime.now().strftime("%Y-%m-%d")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("date") == today:
+                return int(data.get("count", 0))
+        except (OSError, ValueError, TypeError):
+            pass
+        return 0
+
+    def _record_xtendamix_download(self):
+        path = self._xtendamix_usage_path()
+        today = datetime.now().strftime("%Y-%m-%d")
+        try:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError):
+                data = {}
+            if data.get("date") != today:
+                data = {"date": today, "count": 0}
+            data["count"] = int(data.get("count", 0)) + 1
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError:
+            pass
 
     def xtendamix_count(self, title, artist):
         query = " ".join(filter(None, [str(artist or "").strip(), str(title or "").strip()]))
@@ -535,6 +568,7 @@ class LibraryService:
                 filename = self._xtendamix_filename(disposition, content_type, video_id, vcode)
                 destination = work / filename
                 destination.write_bytes(data)
+                self._record_xtendamix_download()
                 self._set_xtendamix_status(job_id, stage="importing", percent=95,
                                            message=f"Importing {label} into PulseCrate.")
                 import_title = title or Path(filename).stem
