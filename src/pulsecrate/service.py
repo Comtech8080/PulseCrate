@@ -294,27 +294,40 @@ class LibraryService:
         return cookie
 
     def _xtendamix_cookie(self):
+        cookie = str(self.get_settings().get("xtendamix_cookie") or "").strip()
+        if cookie:
+            return cookie
         email = str(self.get_settings().get("xtendamix_email") or "").strip()
         password = str(self.get_settings().get("xtendamix_password") or "").strip()
         if email and password:
             return self.xtendamix_login(email, password)
-        cookie = str(self.get_settings().get("xtendamix_cookie") or "").strip()
-        if cookie:
-            return cookie
         raise ValueError("Sign in to Xtendamix before searching or downloading")
+
+    def _xtendamix_fetch(self, url, error_message):
+        """Fetch an Xtendamix page, re-signing-in once if the session has expired."""
+        def fetch(cookie):
+            request = Request(url, headers={"User-Agent": "Mozilla/5.0 (PulseCrate)", "Cookie": cookie})
+            try:
+                with urlopen(request, timeout=30) as response:
+                    return response.read().decode("utf-8", errors="replace"), response.geturl()
+            except (URLError, TimeoutError, OSError) as exc:
+                raise ValueError(error_message) from exc
+
+        cookie = self._xtendamix_cookie()
+        page, final_url = fetch(cookie)
+        if "/login" in (final_url or ""):
+            email = str(self.get_settings().get("xtendamix_email") or "").strip()
+            password = str(self.get_settings().get("xtendamix_password") or "").strip()
+            if email and password:
+                page, _ = fetch(self.xtendamix_login(email, password))
+        return page
 
     def xtendamix_search(self, query):
         query = re.sub(r"\s+", " ", str(query or "")).strip()
         if len(query) < 2:
             raise ValueError("Enter an artist or song title to search Xtendamix")
-        cookie = self._xtendamix_cookie()
         url = "https://xtendamix.com/videos?order=artist&keywords=" + quote(query)
-        request = Request(url, headers={"User-Agent": "Mozilla/5.0 (PulseCrate)", "Cookie": cookie})
-        try:
-            with urlopen(request, timeout=30) as response:
-                page = response.read().decode("utf-8", errors="replace")
-        except (URLError, TimeoutError, OSError) as exc:
-            raise ValueError("Could not reach Xtendamix search") from exc
+        page = self._xtendamix_fetch(url, "Could not reach Xtendamix search")
         version_map = {}
         for m in re.finditer(r'href="(/videos/ID/[a-f0-9]{24})/download\?ver=([^"]*)"', page, re.IGNORECASE):
             vid = re.search(r"([a-f0-9]{24})", m.group(1)).group(1)
@@ -393,12 +406,12 @@ class LibraryService:
                     return {"count": int(entry.get("count", 0))}
             except (ValueError, TypeError):
                 pass
-        count = 0
         try:
             result = self.xtendamix_search(query)
             count = len(result.get("results", []))
         except Exception:
-            count = 0
+            # Don't cache transient failures, so a temporary outage doesn't poison the 7-day cache.
+            return {"count": 0}
         cache[key] = {"count": count, "updated_at": now()}
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -411,14 +424,8 @@ class LibraryService:
         video_id = str(video_id or "").strip()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
             raise ValueError("Paste a valid Xtendamix video ID")
-        cookie = self._xtendamix_cookie()
         url = f"https://xtendamix.com/videos/ID/{video_id}"
-        request = Request(url, headers={"User-Agent": "Mozilla/5.0 (PulseCrate)", "Cookie": cookie})
-        try:
-            with urlopen(request, timeout=30) as response:
-                page = response.read().decode("utf-8", errors="replace")
-        except (URLError, TimeoutError, OSError) as exc:
-            raise ValueError("Could not load the Xtendamix video page") from exc
+        page = self._xtendamix_fetch(url, "Could not load the Xtendamix video page")
         match = re.search(r'https?://[^"\'<> ]*preview\.php\?video=[^"\'<> ]*', page, re.IGNORECASE)
         if match:
             return html.unescape(match.group(0))
