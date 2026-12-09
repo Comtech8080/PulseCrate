@@ -465,6 +465,8 @@ class LibraryService:
 
     def xtendamix_count(self, title, artist):
         query = " ".join(filter(None, [str(artist or "").strip(), str(title or "").strip()]))
+        query = re.sub(r"\([^)]*\)", "", query)
+        query = re.sub(r"\s+", " ", query).strip()
         if len(query) < 2:
             return {"count": 0}
         key = re.sub(r"[^a-z0-9]+", "", query.lower())
