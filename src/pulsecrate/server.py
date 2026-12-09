@@ -367,8 +367,8 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/updates/download":
                 version = self.read_json().get("version", "")
                 with self.app.lock:
-                    result = self.app.service.download_release_update(version, __version__)
-                return self.json_response(result, 201)
+                    result = self.app.service.start_release_download(version, __version__)
+                return self.json_response(result, 202)
             if parsed.path == "/api/settings":
                 values = self.read_json()
                 requested_port = values.get("http_port")

@@ -816,13 +816,35 @@ class LibraryService:
                 pass
         return status
 
-    def stage_package(self, filename, source, installed_version):
+    def _write_package_status(self, status):
+        status["updated_at"] = now()
+        status_path = self.update_dir / "status.json"
+        temporary = self.update_dir / "status.json.tmp"
+        temporary.write_text(json.dumps(status), encoding="utf-8")
+        temporary.replace(status_path)
+
+    def stage_package(self, filename, source, installed_version, progress_total=0, progress_label=""):
         if Path(filename).suffix.lower() != ".deb":
             raise ValueError("Select a PulseCrate .deb package")
         temporary = self.update_dir / "pulsecrate-update.deb.tmp"
         destination = self.update_dir / "pulsecrate-update.deb"
         digest = hashlib.sha256()
         size = 0
+        last_percent = -1
+
+        def report(percent):
+            nonlocal last_percent
+            percent = max(0, min(99, int(percent)))
+            if percent == last_percent:
+                return
+            last_percent = percent
+            self._write_package_status({
+                "stage": "downloading",
+                "percent": percent,
+                "message": f"{progress_label}… {percent}%",
+                "candidate_version": None,
+            })
+
         with temporary.open("wb") as output:
             while True:
                 block = source.read(1024 * 1024)
@@ -834,6 +856,8 @@ class LibraryService:
                     raise ValueError("Package exceeds the 2 GB limit")
                 digest.update(block)
                 output.write(block)
+                if progress_total:
+                    report(size * 100 / progress_total)
         try:
             package_name = subprocess.check_output(
                 ["dpkg-deb", "--field", str(temporary), "Package"], text=True, stderr=subprocess.DEVNULL
@@ -865,7 +889,7 @@ class LibraryService:
             "size_bytes": size,
             "updated_at": now(),
         }
-        (self.update_dir / "status.json").write_text(json.dumps(result), encoding="utf-8")
+        self._write_package_status(result)
         self.audit("package.staged", None, {"version": candidate, "sha256": result["sha256"]})
         return {**result, "installed_version": installed_version}
 
@@ -961,16 +985,37 @@ class LibraryService:
             row["newer"] = self._version_newer(row["version"], installed_version)
         return rows
 
-    def download_release_update(self, version, installed_version):
+    def start_release_download(self, version, installed_version):
         version = str(version or "").strip()
-        match = next((row for row in self._update_client().releases() if row["version"] == version), None)
-        if not match:
-            raise ValueError("That update is no longer available from the repository")
-        response = self._update_client().open_asset(match["asset_url"])
+        self._write_package_status({
+            "stage": "downloading",
+            "percent": 0,
+            "message": f"Downloading PulseCrate {version}…",
+            "candidate_version": version,
+        })
+        threading.Thread(target=self._run_release_download, args=(version, installed_version), daemon=True).start()
+        return self.package_status(installed_version)
+
+    def _run_release_download(self, version, installed_version):
         try:
-            return self.stage_package(f"pulsecrate_{version}.deb", response, installed_version)
-        finally:
-            response.close()
+            match = next((row for row in self._update_client().releases() if row["version"] == version), None)
+            if not match:
+                raise ValueError("That update is no longer available from the repository")
+            total = int(match.get("asset_size") or 0)
+            response = self._update_client().open_asset(match["asset_url"])
+            try:
+                self.stage_package(
+                    f"pulsecrate_{version}.deb", response, installed_version,
+                    progress_total=total, progress_label=f"Downloading PulseCrate {version}",
+                )
+            finally:
+                response.close()
+        except Exception as exc:
+            self._write_package_status({
+                "stage": "failed",
+                "message": str(exc),
+                "candidate_version": version,
+            })
 
     def list_tracks(self, query="", decade="", media_type="", status=""):
         sql = "SELECT * FROM tracks WHERE 1=1"
