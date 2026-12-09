@@ -86,6 +86,7 @@ class ChartService:
     SHAZAM_DANCE_URL = "https://www.shazam.com/charts/genre/canada/dance"
     SHAZAM_VIRAL_URL = "https://www.shazam.com/charts/viral/canada"
     OFFICIAL_SINGLES_URL = "https://www.officialcharts.com/charts/singles-chart/"
+    OFFICIAL_DOWNLOADS_URL = "https://www.officialcharts.com/charts/singles-downloads-chart/"
 
     @staticmethod
     def annual_url(year):
@@ -474,6 +475,9 @@ class ChartService:
             ]
             sources["official_singles"] = [
                 collect("official_singles", "uk", "Official Singles Chart (UK)", self.OFFICIAL_SINGLES_URL, lambda: self._official_singles_chart(self.OFFICIAL_SINGLES_URL)),
+            ]
+            sources["official_downloads"] = [
+                collect("official_downloads", "uk", "Official Singles Downloads Chart (UK)", self.OFFICIAL_DOWNLOADS_URL, lambda: self._official_singles_chart(self.OFFICIAL_DOWNLOADS_URL)),
             ]
             try:
                 tables = self._request_tables()
