@@ -116,6 +116,16 @@ class Handler(BaseHTTPRequestHandler):
             if result.get("refreshing"):
                 threading.Thread(target=self.app.charts.refresh_if_due, daemon=True).start()
             return self.json_response(result)
+        if parsed.path == "/api/xtendamix/new-releases":
+            query = parse_qs(parsed.query)
+            try:
+                page = int(query.get("page", ["1"])[0])
+            except (ValueError, TypeError):
+                page = 1
+            try:
+                return self.json_response(self.app.charts.xtendamix_new_releases_page(page))
+            except ValueError as exc:
+                return self.json_response({"error": str(exc)}, 400)
         if parsed.path == "/api/chart-links":
             with self.app.lock:
                 return self.json_response(self.app.service.chart_links())

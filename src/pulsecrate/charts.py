@@ -273,7 +273,7 @@ class ChartService:
             raise ValueError("The Xtendamix chart returned no tracks")
         return rows
 
-    def _xtendamix_new_releases(self):
+    def _xtendamix_listing(self, url):
         cookie = ""
         if self.cookie_getter:
             try:
@@ -283,7 +283,7 @@ class ChartService:
         headers = {"User-Agent": "Mozilla/5.0 (PulseCrate)"}
         if cookie:
             headers["Cookie"] = cookie
-        request = Request(self.XTENDAMIX_NEW_URL, headers=headers)
+        request = Request(url, headers=headers)
         with self.opener(request, timeout=40) as response:
             page = response.read().decode("utf-8", errors="replace")
         results_m = re.search(r'<table[^>]*id="results".*?</table>', page, re.IGNORECASE | re.DOTALL)
@@ -316,6 +316,14 @@ class ChartService:
         if not rows:
             raise ValueError("The Xtendamix new releases returned no tracks")
         return rows
+
+    def _xtendamix_new_releases(self):
+        return self._xtendamix_listing(self.XTENDAMIX_NEW_URL)
+
+    def xtendamix_new_releases_page(self, page):
+        page = max(1, int(page or 1))
+        url = f"https://xtendamix.com/videos/page/{page}?order=latest&keywords="
+        return {"page": page, "rows": self._xtendamix_listing(url)}
 
     def load(self):
         try:
