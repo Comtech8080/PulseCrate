@@ -13,6 +13,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 from .config import load_config
 from .db import connect, migrate
@@ -116,6 +117,9 @@ class Handler(BaseHTTPRequestHandler):
             if result.get("refreshing"):
                 threading.Thread(target=self.app.charts.refresh_if_due, daemon=True).start()
             return self.json_response(result)
+        if parsed.path == "/api/charts/preview-audio":
+            url = parse_qs(parsed.query).get("url", [""])[0]
+            return self.serve_preview_audio(url)
         if parsed.path == "/api/xtendamix/new-releases":
             query = parse_qs(parsed.query)
             try:
@@ -536,6 +540,24 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(block)
                 remaining -= len(block)
+
+    def serve_preview_audio(self, url):
+        url = str(url or "").strip()
+        if not (url.startswith("http://") or url.startswith("https://")):
+            return self.json_response({"error": "Invalid preview URL"}, 400)
+        try:
+            request = Request(url, headers={"User-Agent": "PulseCrate/1.0", "Referer": "https://www.deezer.com/"})
+            with urlopen(request, timeout=30) as response:
+                content_type = response.headers.get("Content-Type", "audio/mpeg")
+                data = response.read()
+        except Exception:
+            return self.json_response({"error": "Preview unavailable"}, 502)
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def serve_download(self, path, filename, content_type="application/zip"):
         if not path.is_file():
