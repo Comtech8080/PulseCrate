@@ -83,6 +83,7 @@ class ChartService:
     XTENDAMIX_ALLTIME_BPM_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=bpm"
     XTENDAMIX_NEW_URL = "https://xtendamix.com/videos?order=latest"
     SHAZAM_TOP50_URL = "https://www.shazam.com/charts/top-50/canada/toronto"
+    SHAZAM_DANCE_URL = "https://www.shazam.com/charts/genre/canada/dance"
 
     @staticmethod
     def annual_url(year):
@@ -257,14 +258,14 @@ class ChartService:
             raise ValueError("The Billboard chart returned no tracks")
         return rows[:100]
 
-    def _shazam_chart(self, url):
+    def _shazam_chart(self, url, limit=50):
         request = Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"})
         with self.opener(request, timeout=40) as response:
             page = response.read().decode("utf-8", errors="replace")
         titles = re.findall(r'data-test-id="charts_userevent_list_songTitle"[^>]*>([^<]+)</a>', page)
         artists = re.findall(r'data-test-id="charts_userevent_list_artistName"[^>]*>([^<]+)</a>', page)
         rows = []
-        for index in range(min(len(titles), 50)):
+        for index in range(min(len(titles), limit)):
             title = html.unescape(titles[index]).strip()
             artist = html.unescape(artists[index]).strip() if index < len(artists) else ""
             if title:
@@ -440,6 +441,9 @@ class ChartService:
             ]
             sources["shazam"] = [
                 collect("shazam", "toronto", "Shazam Top 50 (Toronto)", self.SHAZAM_TOP50_URL, lambda: self._shazam_chart(self.SHAZAM_TOP50_URL)),
+            ]
+            sources["shazam_dance"] = [
+                collect("shazam_dance", "dance", "Shazam Dance (Canada)", self.SHAZAM_DANCE_URL, lambda: self._shazam_chart(self.SHAZAM_DANCE_URL, 200)),
             ]
             try:
                 tables = self._request_tables()
