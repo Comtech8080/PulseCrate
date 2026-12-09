@@ -258,13 +258,18 @@ class MusicBrainzGenreDetector:
                 most_common = max(counts.values())
                 chosen_year = min(year for year in years if counts[year] == most_common)
         genre_weights = {}
+        artist_genre_names = set()
         for item in close:
             for genre in item.get("artist_genres", []):
-                genre_weights.setdefault(genre.casefold(), {"name": genre, "weight": 0, "artist": True})
+                artist_genre_names.add(genre.casefold())
+                genre_weights.setdefault(genre.casefold(), {"name": genre, "weight": 0, "artist": False})
                 genre_weights[genre.casefold()]["weight"] += item["score"] * .8
             for genre in item.get("genres", []):
                 genre_weights.setdefault(genre.casefold(), {"name": genre, "weight": 0, "artist": False})
                 genre_weights[genre.casefold()]["weight"] += item["score"]
+        for key in artist_genre_names:
+            if key in genre_weights:
+                genre_weights[key]["artist"] = True
 
         ranked = sorted(genre_weights.values(), key=lambda item: (-item["weight"], item["name"]))
         broad = next((item for item in ranked if item.get("artist")), None)
