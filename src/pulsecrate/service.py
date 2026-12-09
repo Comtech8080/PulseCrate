@@ -1905,8 +1905,10 @@ class LibraryService:
                         number = int(cue.get("number", index + 1))
                     except (TypeError, ValueError):
                         raise ValueError("Cue number and position must be numeric")
-                    if position < 0 or (duration > 0 and position > duration):
+                    if position < 0:
                         raise ValueError("Cue position must be within the song")
+                    if duration > 0:
+                        position = min(duration, position)
                     if number < 1 or number > 99 or number in used_numbers:
                         raise ValueError("Cue numbers must be unique values from 1 to 99")
                     used_numbers.add(number)
@@ -1936,8 +1938,10 @@ class LibraryService:
                         position = round(float(position), 3)
                     except (TypeError, ValueError):
                         raise ValueError("Cue position must be a number")
-                    if position < 0 or (duration > 0 and position > duration):
+                    if position < 0:
                         raise ValueError("Cue position must be within the song")
+                    if duration > 0:
+                        position = min(duration, position)
                     adjusted.append({**cue, "position": position})
                 chosen = adjusted
             allowed["cue_source"] = cue_source
