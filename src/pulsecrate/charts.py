@@ -85,6 +85,7 @@ class ChartService:
     SHAZAM_TOP50_URL = "https://www.shazam.com/charts/top-50/canada/toronto"
     SHAZAM_DANCE_URL = "https://www.shazam.com/charts/genre/canada/dance"
     SHAZAM_VIRAL_URL = "https://www.shazam.com/charts/viral/canada"
+    OFFICIAL_SINGLES_URL = "https://www.officialcharts.com/charts/singles-chart/"
 
     @staticmethod
     def annual_url(year):
@@ -258,6 +259,28 @@ class ChartService:
         if not rows:
             raise ValueError("The Billboard chart returned no tracks")
         return rows[:100]
+
+    def _official_singles_chart(self, url):
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"})
+        with self.opener(request, timeout=40) as response:
+            page = response.read().decode("utf-8", errors="replace")
+        page = page.replace("<wbr>", "").replace("<wbr/>", "")
+        titles = [html.unescape(t).strip() for t in re.findall(r'class="chart-name[^"]*"[^>]*>.*?<span>([^<]+)</span>', page)]
+        artists = [html.unescape(a).strip() for a in re.findall(r'class="chart-artist[^"]*"[^>]*>.*?<span>([^<]+)</span>', page)]
+        previews = {html.unescape(t).strip(): html.unescape(s) for s, t in re.findall(r'<audio\s+src="([^"]+)"[^>]*data-title="([^"]*)"', page)}
+        rows = []
+        for index, title in enumerate(titles[:100]):
+            if title:
+                rows.append({
+                    "rank": index + 1,
+                    "title": title,
+                    "artist": artists[index].strip() if index < len(artists) else "",
+                    "artwork": "",
+                    "preview": previews.get(title, ""),
+                })
+        if not rows:
+            raise ValueError("The Official Singles Chart returned no tracks")
+        return rows
 
     def _shazam_chart(self, url, limit=50):
         request = Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"})
@@ -448,6 +471,9 @@ class ChartService:
             ]
             sources["shazam_viral"] = [
                 collect("shazam_viral", "viral", "Shazam Viral (Canada)", self.SHAZAM_VIRAL_URL, lambda: self._shazam_chart(self.SHAZAM_VIRAL_URL)),
+            ]
+            sources["official_singles"] = [
+                collect("official_singles", "uk", "Official Singles Chart (UK)", self.OFFICIAL_SINGLES_URL, lambda: self._official_singles_chart(self.OFFICIAL_SINGLES_URL)),
             ]
             try:
                 tables = self._request_tables()
