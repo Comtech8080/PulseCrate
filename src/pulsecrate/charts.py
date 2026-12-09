@@ -82,6 +82,7 @@ class ChartService:
     XTENDAMIX_ALLTIME_GENRE_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=genre"
     XTENDAMIX_ALLTIME_BPM_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=bpm"
     XTENDAMIX_NEW_URL = "https://xtendamix.com/videos?order=latest"
+    SHAZAM_TOP50_URL = "https://www.shazam.com/charts/top-50/canada/toronto"
 
     @staticmethod
     def annual_url(year):
@@ -256,6 +257,22 @@ class ChartService:
             raise ValueError("The Billboard chart returned no tracks")
         return rows[:100]
 
+    def _shazam_chart(self, url):
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"})
+        with self.opener(request, timeout=40) as response:
+            page = response.read().decode("utf-8", errors="replace")
+        titles = re.findall(r'data-test-id="charts_userevent_list_songTitle"[^>]*>([^<]+)</a>', page)
+        artists = re.findall(r'data-test-id="charts_userevent_list_artistName"[^>]*>([^<]+)</a>', page)
+        rows = []
+        for index in range(min(len(titles), 50)):
+            title = html.unescape(titles[index]).strip()
+            artist = html.unescape(artists[index]).strip() if index < len(artists) else ""
+            if title:
+                rows.append({"rank": len(rows) + 1, "title": title, "artist": artist, "artwork": "", "preview": ""})
+        if not rows:
+            raise ValueError("The Shazam Top 50 chart returned no tracks")
+        return rows
+
     def _xtendamix_chart(self, url):
         cookie = ""
         if self.cookie_getter:
@@ -420,6 +437,9 @@ class ChartService:
             ]
             sources["new_releases"] = [
                 collect("new_releases", "latest", "Xtendamix — New Releases", self.XTENDAMIX_NEW_URL, self._xtendamix_new_releases),
+            ]
+            sources["shazam"] = [
+                collect("shazam", "toronto", "Shazam Top 50 (Toronto)", self.SHAZAM_TOP50_URL, lambda: self._shazam_chart(self.SHAZAM_TOP50_URL)),
             ]
             try:
                 tables = self._request_tables()
