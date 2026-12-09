@@ -84,6 +84,7 @@ class ChartService:
     XTENDAMIX_NEW_URL = "https://xtendamix.com/videos?order=latest"
     SHAZAM_TOP50_URL = "https://www.shazam.com/charts/top-50/canada/toronto"
     SHAZAM_DANCE_URL = "https://www.shazam.com/charts/genre/canada/dance"
+    SHAZAM_VIRAL_URL = "https://www.shazam.com/charts/viral/canada"
 
     @staticmethod
     def annual_url(year):
@@ -444,6 +445,9 @@ class ChartService:
             ]
             sources["shazam_dance"] = [
                 collect("shazam_dance", "dance", "Shazam Dance (Canada)", self.SHAZAM_DANCE_URL, lambda: self._shazam_chart(self.SHAZAM_DANCE_URL, 200)),
+            ]
+            sources["shazam_viral"] = [
+                collect("shazam_viral", "viral", "Shazam Viral (Canada)", self.SHAZAM_VIRAL_URL, lambda: self._shazam_chart(self.SHAZAM_VIRAL_URL)),
             ]
             try:
                 tables = self._request_tables()
