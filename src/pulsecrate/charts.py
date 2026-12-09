@@ -80,6 +80,7 @@ class ChartService:
     XTENDAMIX_ALLTIME_OLDEST_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=oldest"
     XTENDAMIX_ALLTIME_GENRE_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=genre"
     XTENDAMIX_ALLTIME_BPM_CHART_URL = "https://xtendamix.com/videos/charts?range=all&chartorder=bpm"
+    XTENDAMIX_NEW_URL = "https://xtendamix.com/videos?order=latest"
 
     @staticmethod
     def annual_url(year):
@@ -272,6 +273,50 @@ class ChartService:
             raise ValueError("The Xtendamix chart returned no tracks")
         return rows
 
+    def _xtendamix_new_releases(self):
+        cookie = ""
+        if self.cookie_getter:
+            try:
+                cookie = str(self.cookie_getter() or "").strip()
+            except Exception:
+                cookie = ""
+        headers = {"User-Agent": "Mozilla/5.0 (PulseCrate)"}
+        if cookie:
+            headers["Cookie"] = cookie
+        request = Request(self.XTENDAMIX_NEW_URL, headers=headers)
+        with self.opener(request, timeout=40) as response:
+            page = response.read().decode("utf-8", errors="replace")
+        results_m = re.search(r'<table[^>]*id="results".*?</table>', page, re.IGNORECASE | re.DOTALL)
+        if not results_m:
+            raise ValueError("The Xtendamix new releases returned no tracks")
+        rows = []
+        current_date = ""
+        rank = 0
+        for row_match in re.finditer(r"<tr[^>]*>(.*?)</tr>", results_m.group(0), re.IGNORECASE | re.DOTALL):
+            row = row_match.group(1)
+            date_m = re.search(r'with-date[^>]*>\s*(.*?)\s*</td>', row, re.IGNORECASE | re.DOTALL)
+            if date_m:
+                current_date = html.unescape(re.sub(r"<[^>]+>", "", date_m.group(1))).strip().rstrip(":")
+                current_date = re.sub(r"^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+", "", current_date)
+                continue
+            track_m = re.search(r'<td[^>]*class="Track"[^>]*>\s*(.*?)\s*</td>', row, re.IGNORECASE | re.DOTALL)
+            if not track_m:
+                continue
+            artist_m = re.search(r'<td[^>]*class="Artist"[^>]*>\s*<a[^>]*>(.*?)</a>', row, re.IGNORECASE | re.DOTALL)
+            artist = html.unescape(re.sub(r"<[^>]+>", "", artist_m.group(1))).strip() if artist_m else ""
+            title = html.unescape(re.sub(r"<[^>]+>", "", track_m.group(1))).strip()
+            vid_m = re.search(r'/videos/ID/([a-f0-9]{24})/download', row, re.IGNORECASE)
+            slug_m = re.search(r'plinknew[^>]*title="([^"]*)"', row, re.IGNORECASE)
+            video_id = vid_m.group(1) if vid_m else ""
+            preview = f"https://file1g.xtm-srv.com/preview.php?video={html.unescape(slug_m.group(1))}" if slug_m else ""
+            rank += 1
+            rows.append({"rank": rank, "artist": artist, "title": title,
+                         "artwork": "", "preview": preview, "video_id": video_id,
+                         "date": current_date})
+        if not rows:
+            raise ValueError("The Xtendamix new releases returned no tracks")
+        return rows
+
     def load(self):
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
@@ -342,6 +387,9 @@ class ChartService:
                 collect("xtendamix", "all_time_oldest", "Xtendamix — All Time (Year Oldest)", self.XTENDAMIX_ALLTIME_OLDEST_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_OLDEST_CHART_URL)),
                 collect("xtendamix", "all_time_genre", "Xtendamix — All Time (Genre)", self.XTENDAMIX_ALLTIME_GENRE_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_GENRE_CHART_URL)),
                 collect("xtendamix", "all_time_bpm", "Xtendamix — All Time (BPM)", self.XTENDAMIX_ALLTIME_BPM_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_ALLTIME_BPM_CHART_URL)),
+            ]
+            sources["new_releases"] = [
+                collect("new_releases", "latest", "Xtendamix — New Releases", self.XTENDAMIX_NEW_URL, self._xtendamix_new_releases),
             ]
             try:
                 tables = self._request_tables()
