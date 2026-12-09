@@ -1,4 +1,16 @@
 /* Full-screen review: full-width waveform above the editing columns. */
+/* In-frame full screen: pin the panel over the viewport without leaving the browser frame. */
+.review.review-fullscreen {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 200;
+  width: auto;
+  height: auto;
+}
+
 .review:fullscreen,
 .review.review-fullscreen {
   grid-template-rows: auto auto minmax(0, 1fr) auto;

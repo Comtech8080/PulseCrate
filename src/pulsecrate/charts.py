@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 from urllib.parse import quote
 
 
@@ -92,10 +93,18 @@ class ChartService:
         self.cookie_getter = cookie_getter
         self.lock = threading.RLock()
 
-    def _request(self, url):
-        request = Request(url, headers={"User-Agent": "PulseCrate/1.0 (+local DJ library manager)"})
-        with self.opener(request, timeout=20) as response:
-            return response.read()
+    def _request(self, url, timeout=20):
+        last_error = None
+        for _ in range(2):
+            request = Request(url, headers={"User-Agent": "PulseCrate/1.0 (+local DJ library manager)"})
+            try:
+                with self.opener(request, timeout=timeout) as response:
+                    return response.read()
+            except HTTPError as exc:
+                if exc.code < 500:
+                    raise
+                last_error = exc
+        raise last_error
 
     def _top_chart(self):
         payload = json.loads(self._request(self.TOP_URL).decode("utf-8"))
@@ -120,16 +129,27 @@ class ChartService:
         return self._deezer_rows(payload, label)
 
     def preview(self, artist, title):
-        query = f'track:"{title}" artist:"{artist}"'
-        url = "https://api.deezer.com/search?limit=5&q=" + quote(query)
-        try:
-            payload = json.loads(self._request(url).decode("utf-8"))
-        except Exception as exc:
-            raise ValueError("Could not find a preview for this track") from exc
-        for item in payload.get("data", []):
-            preview = str(item.get("preview") or "")
-            if preview:
-                return preview
+        title = str(title or "").strip()
+        artist = str(artist or "").strip()
+        clean_title = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", title).strip()
+        queries = []
+        if artist:
+            queries.append(f'track:"{title}" artist:"{artist}"')
+        queries.append(f"{title} {artist}".strip())
+        if clean_title and clean_title != title:
+            queries.append(f"{clean_title} {artist}".strip())
+        for query in dict.fromkeys(queries):
+            if not query:
+                continue
+            url = "https://api.deezer.com/search?limit=5&q=" + quote(query)
+            try:
+                payload = json.loads(self._request(url).decode("utf-8"))
+            except Exception:
+                continue
+            for item in payload.get("data", []):
+                preview = str(item.get("preview") or "")
+                if preview:
+                    return preview
         return ""
 
     def _annual_chart(self, year):
@@ -197,7 +217,7 @@ class ChartService:
         return f"https://rss.applemarketingtools.com/api/v2/{country}/music/most-played/100/songs.json"
 
     def _itunes_chart(self, country):
-        payload = json.loads(self._request(self.itunes_url(country)).decode("utf-8"))
+        payload = json.loads(self._request(self.itunes_url(country), timeout=12).decode("utf-8"))
         results = payload.get("feed", {}).get("results", [])
         rows = []
         for index, item in enumerate(results[:100], 1):
@@ -371,22 +391,24 @@ class ChartService:
                 collect("top100", "itunes", "iTunes Top 100 (US)", self.itunes_url("us"), lambda: self._itunes_chart("us")),
                 collect("top100", "billboard", "Billboard Hot 100", self.HOT100_URL, lambda: self._billboard_chart(self.HOT100_URL)),
             ]
+            itunes_mx = collect("latin", "itunes", "iTunes Top 100 (Mexico)", self.itunes_url("mx"), lambda: self._itunes_chart("mx"))
+            itunes_in = collect("indian", "itunes", "iTunes Top 100 (India)", self.itunes_url("in"), lambda: self._itunes_chart("in"))
             sources["latin"] = [
                 collect("latin", "deezer", "Deezer Latin Chart", self.LATIN_URL, lambda: self._genre_chart(self.LATIN_URL, "Latin")),
-                collect("latin", "itunes", "iTunes Top 100 (Mexico)", self.itunes_url("mx"), lambda: self._itunes_chart("mx")),
+                itunes_mx,
                 collect("latin", "billboard", "Billboard Hot Latin Songs", self.LATIN_SONGS_URL, lambda: self._billboard_chart(self.LATIN_SONGS_URL)),
             ]
             sources["indian"] = [
                 collect("indian", "deezer", "Deezer Indian Chart", self.INDIAN_URL, lambda: self._genre_chart(self.INDIAN_URL, "Indian")),
-                collect("indian", "itunes", "iTunes Top 100 (India)", self.itunes_url("in"), lambda: self._itunes_chart("in")),
+                itunes_in,
             ]
             sources["latin_requested"] = [
                 collect("latin_requested", "wedj", "WeDJ/Gigbuilder Latin event requests", self.LATIN_REQUEST_URL, self._latin_request_chart),
-                collect("latin_requested", "itunes", "iTunes Top 100 (Mexico)", self.itunes_url("mx"), lambda: self._itunes_chart("mx")),
+                itunes_mx,
             ]
             sources["indian_requested"] = [
                 collect("indian_requested", "deezer", "Deezer Indian popularity chart (request proxy)", self.INDIAN_URL, lambda: self._genre_chart(self.INDIAN_URL, "Indian")),
-                collect("indian_requested", "itunes", "iTunes Top 100 (India)", self.itunes_url("in"), lambda: self._itunes_chart("in")),
+                itunes_in,
             ]
             sources["xtendamix"] = [
                 collect("xtendamix", "last_week", "Xtendamix — Last Week's Top Downloads", self.XTENDAMIX_CHART_URL, lambda: self._xtendamix_chart(self.XTENDAMIX_CHART_URL)),
