@@ -84,6 +84,8 @@ def is_musical_genre(value):
         return False
     if re.fullmatch(r"(?:19|20)\d{2}", folded):
         return False
+    if re.search(r"\b(billboard|weeks|wochen)\b", folded):
+        return False
     return True
 
 
@@ -234,24 +236,27 @@ class MusicBrainzGenreDetector:
         best = reliable[0]
         close = [item for item in reliable if item["score"] >= best["score"] - 5]
         years = sorted({item["year"] for item in close if item.get("year")})
-        conflict = len(years) > 1
+        conflict = False
         preferred_year_used = False
         try:
             preferred_year = int(preferred_year) if preferred_year else None
         except (TypeError, ValueError):
             preferred_year = None
-        # A catalogue often lists the same song with different artist credits,
-        # title punctuation, album names, or version suffixes. If the year
-        # already stored in the file is one of the reliable candidate years,
-        # use that candidate instead of forcing a conflict review.
-        if conflict and preferred_year in years:
-            preferred = [item for item in close if item.get("year") == preferred_year]
-            if preferred:
-                close = preferred
-                best = preferred[0]
-                years = [preferred_year]
-                conflict = False
+        # The same recording often appears on several releases (original,
+        # remasters, compilations) with different years, so treat the year as
+        # a suggestion rather than a conflict. Prefer the file's own year,
+        # otherwise the most common catalogue year (earliest on ties).
+        chosen_year = None
+        if years:
+            if preferred_year in years:
+                chosen_year = preferred_year
                 preferred_year_used = True
+            else:
+                counts = {}
+                for year in years:
+                    counts[year] = counts.get(year, 0) + 1
+                most_common = max(counts.values())
+                chosen_year = min(year for year in years if counts[year] == most_common)
         genre_weights = {}
         for item in close:
             for genre in item.get("artist_genres", []):
@@ -277,7 +282,7 @@ class MusicBrainzGenreDetector:
                 "role": "primary" if index == 0 else "additional",
             })
 
-        matched_year = None if conflict else (years[0] if years else best.get("year"))
+        matched_year = chosen_year
         year_confidence = 0 if not matched_year else min(94, best["score"] - (0 if len(close) > 1 else 5))
         status = "review_required" if conflict else "found"
         providers = sorted({item["provider"] for item in close})
