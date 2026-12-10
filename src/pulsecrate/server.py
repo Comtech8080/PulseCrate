@@ -20,6 +20,7 @@ from .db import connect, migrate
 from .service import DuplicateMediaError, LibraryService
 from .charts import ChartService
 from .spotify import SpotifyService
+from .voice_studio import VoiceStudio
 from . import __version__
 
 
@@ -33,6 +34,7 @@ class App:
         self.charts = ChartService(config.get("data_dir") or Path(config["incoming_dir"]).parent,
                                    cookie_getter=self.service.xtendamix_cached_cookie)
         self.spotify = SpotifyService(config.get("data_dir") or Path(config["incoming_dir"]).parent)
+        self.voice = VoiceStudio(config)
         self.lock = threading.RLock()
         threading.Thread(target=self.charts.refresh_if_due, daemon=True).start()
         self.service.start_bpm_scan()
@@ -91,6 +93,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/voice/status":
+            return self.json_response(self.app.voice.status())
+        if parsed.path == "/api/voice/library":
+            return self.json_response(self.app.voice.library())
+        voice_match = re.fullmatch(r"/api/voice/([a-f0-9]{32})/(wav|mp3)", parsed.path)
+        if voice_match:
+            try:
+                path = self.app.voice.clip(*voice_match.groups())
+                fmt = voice_match.group(2)
+                body = path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav" if fmt == "wav" else "audio/mpeg")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            except ValueError as exc:
+                return self.json_response({"error": str(exc)}, 404)
         if parsed.path == "/api/health":
             return self.json_response({"status": "ok", "version": __version__})
         if parsed.path == "/api/tracks":
@@ -247,6 +268,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         try:
+            if parsed.path in ("/api/voice/generate", "/api/voice/save"):
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("JSON required")
+                values = self.read_json()
+                if not isinstance(values, dict):
+                    raise ValueError("Invalid request")
+                if parsed.path == "/api/voice/generate":
+                    return self.json_response(self.app.voice.generate(values), 201)
+                return self.json_response(self.app.voice.save(values), 201)
             if parsed.path == "/api/upload":
                 return self.handle_upload()
             if parsed.path == "/api/bpm-scan":
