@@ -8,4 +8,5 @@ done
 for f in "$ROOT"/web/*.js; do
   if command -v node >/dev/null; then node --check "$f"; fi
 done
+PYTHONPATH="$ROOT/src" python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py'
 echo 'Static source checks passed'

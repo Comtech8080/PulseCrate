@@ -1,0 +1,150 @@
+"""Local voice generation with an isolated, optional Kokoro runtime."""
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+VOICES = {
+    "af_heart": "Heart (female)", "af_bella": "Bella (female)",
+    "af_sarah": "Sarah (female)", "am_adam": "Adam (male)",
+    "am_michael": "Michael (male)", "am_onyx": "Onyx (male)",
+}
+ID = re.compile(r"^[a-f0-9]{32}$")
+
+
+def bounded(values, key, default, low, high):
+    try:
+        n = float(values.get(key, default))
+    except (ValueError, TypeError):
+        raise ValueError(f"Invalid {key}") from None
+    if not math.isfinite(n) or not low <= n <= high:
+        raise ValueError(f"{key} must be between {low} and {high}")
+    return n
+
+
+class VoiceStudio:
+    def __init__(self, config):
+        self.config = config
+        self.root = Path(config["data_dir"]) / "voice-studio"
+        self.runtime = Path(config.get("voice_python", self.root / "venv/bin/python"))
+        self.gate = threading.Lock()
+
+    def status(self):
+        return {"ready": self.runtime.is_file() and bool(shutil.which("ffmpeg")),
+                "voices": VOICES, "drive": self.drive_available()}
+
+    def drive_available(self):
+        drive = self.config.get("active_drive_path", "")
+        return bool(drive and os.path.ismount(drive))
+
+    def library(self):
+        rows = []
+        for item in (self.root / "clips").glob("*/metadata.json"):
+            try:
+                if ID.fullmatch(item.parent.name):
+                    rows.append(json.loads(item.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+        return sorted(rows, key=lambda r: r["created"], reverse=True)
+
+    def clip(self, clip_id, fmt):
+        if not ID.fullmatch(clip_id) or fmt not in ("wav", "mp3"):
+            raise ValueError("Invalid audio file")
+        path = self.root / "clips" / clip_id / ("audio." + fmt)
+        if not path.is_file():
+            raise ValueError("Audio file not found")
+        return path
+
+    def run(self, cmd, timeout, **kwargs):
+        try:
+            subprocess.run(cmd, check=True, timeout=timeout, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, **kwargs)
+        except subprocess.TimeoutExpired:
+            raise ValueError("Voice processing timed out") from None
+        except (subprocess.CalledProcessError, OSError) as exc:
+            detail = getattr(exc, "stderr", b"") or b""
+            raise ValueError("Voice processing failed: " + detail.decode(errors="replace")[-500:]) from None
+
+    def generate(self, values):
+        if not isinstance(values, dict):
+            raise ValueError("Invalid request")
+        text = str(values.get("text", "")).strip()
+        title = str(values.get("title", "")).strip() or "DJ announcement"
+        voice = values.get("voice", "af_heart")
+        if not text or len(text) > 1000 or len(title) > 100 or voice not in VOICES:
+            raise ValueError("Enter up to 1000 characters, a valid voice and a short title")
+        speed = bounded(values, "speed", 1, .7, 1.4)
+        pitch = bounded(values, "pitch", 0, -6, 6)
+        reverb = bounded(values, "reverb", 0, 0, 1)
+        echo = bounded(values, "echo", 0, 0, 1)
+        volume = bounded(values, "volume", 0, -12, 6)
+        if not self.status()["ready"]:
+            raise ValueError("Install the optional Kokoro runtime first; see Voice Studio setup documentation")
+        if not self.gate.acquire(blocking=False):
+            raise ValueError("Another voice is being generated; try again after it finishes")
+        folder = None
+        try:
+            clip_id = uuid.uuid4().hex
+            folder = self.root / "clips" / clip_id
+            folder.mkdir(parents=True)
+            raw = folder / "raw.wav"
+            env = dict(os.environ, HF_HOME=str(self.root / "models"), HF_HUB_OFFLINE="1")
+            self.run([str(self.runtime), str(Path(__file__).with_name("voice_worker.py")),
+                      voice, str(speed), str(raw)], 300, input=text.encode("utf-8"), env=env)
+            ratio = 2 ** (pitch / 12)
+            filters = [f"asetrate={24000*ratio:.5f}", "aresample=24000", f"atempo={1/ratio:.6f}"]
+            if reverb:
+                filters.append(f"aecho=0.8:0.9:35|70|110:{.2*reverb:.3f}|{.12*reverb:.3f}|{.07*reverb:.3f}")
+            if echo:
+                filters.append(f"aecho=0.8:0.9:220:{.45*echo:.3f}")
+            filters.extend([f"volume={volume}dB", "alimiter=limit=0.95"])
+            wav = folder / "audio.wav"
+            self.run(["ffmpeg","-nostdin","-v","error","-i",str(raw),"-af",",".join(filters),
+                      "-ar","44100","-c:a","pcm_s16le",str(wav)], 60)
+            self.run(["ffmpeg","-nostdin","-v","error","-i",str(wav),"-c:a","libmp3lame",
+                      "-b:a","192k",str(folder / "audio.mp3")], 60)
+            raw.unlink()
+            row = {"id": clip_id, "title": title, "text": text, "voice": voice,
+                   "created": time.time(), "speed": speed, "pitch": pitch, "reverb": reverb,
+                   "echo": echo, "volume": volume}
+            (folder / "metadata.json").write_text(json.dumps(row), encoding="utf-8")
+            return row
+        except Exception:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
+            raise
+        finally:
+            self.gate.release()
+
+    def save(self, values):
+        clip_id, fmt = str(values.get("id","")), str(values.get("format","wav"))
+        source = self.clip(clip_id, fmt)
+        if not self.drive_available():
+            raise ValueError("Select and connect an active DJ drive in Settings first")
+        drive = Path(self.config["active_drive_path"]).resolve()
+        destination = drive / "PulseCrate" / "ShoutOuts"
+        category = str(values.get("category", "DJ Drops"))
+        if category not in ("DJ Drops", "Weddings", "Birthdays", "Corporate", "Announcements"):
+            raise ValueError("Invalid category")
+        destination = destination / category
+        if not destination.resolve().is_relative_to(drive):
+            raise ValueError("Invalid drive folder")
+        destination.mkdir(parents=True, exist_ok=True)
+        row = json.loads((source.parent / "metadata.json").read_text(encoding="utf-8"))
+        name = re.sub(r"[^a-zA-Z0-9 _-]", "_", row["title"]).strip(" .") or "Announcement"
+        target = destination / (name[:80] + "-" + clip_id[:8] + "." + fmt)
+        if not self.drive_available():
+            raise ValueError("DJ drive disconnected")
+        try:
+            with target.open("xb") as out, source.open("rb") as inp:
+                shutil.copyfileobj(inp, out)
+        except FileExistsError:
+            raise ValueError("This audio file already exists on the drive") from None
+        return {"path": str(target)}

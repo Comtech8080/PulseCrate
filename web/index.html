@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/review-fullscreen.css?v=cue-markers-2">
   <link rel="stylesheet" href="/progress.css">
+  <link rel="stylesheet" href="/voice-studio.css">
 </head>
 <body>
   <div id="update-banner" class="update-banner" hidden><span id="update-banner-text">⬆ A PulseCrate update is available.</span><button type="button" id="update-banner-install" class="primary">Install</button><button type="button" id="update-banner-cancel">Not now</button></div>
@@ -23,6 +24,7 @@
     <button class="nav settings" id="settings-button">⚙ <span>Settings</span></button>
     <div id="decades"></div>
     <p>LIBRARY TOOLS</p>
+    <button class="nav" id="nav-voice-studio" type="button">🎙 <span>Voice Studio</span></button>
     <button class="nav" id="filter-missing">⚠ <span>Missing files</span><b class="nav-count" id="missing-count">0</b></button>
     <button class="nav" id="filter-no-genre">◌ <span>Unknown genre</span><b class="nav-count" id="nogenre-count">0</b></button>
     <button class="nav" id="filter-no-artist">♪ <span>Unknown artist</span><b class="nav-count" id="noartist-count">0</b></button>
@@ -216,6 +218,28 @@
   <dialog id="chart-link-dialog" class="chart-link-dialog"><form id="chart-link-form"><h2>Link to a song in your library</h2><p id="chart-link-target"></p><label>Search your library<input id="chart-link-search" placeholder="Search title or artist" autocomplete="off"></label><div id="chart-link-results" class="chart-link-results"></div><div class="chart-link-footer"><button type="button" id="close-chart-link">Cancel</button></div></form></dialog>
   <dialog id="chart-video-preview-dialog" class="chart-video-preview-dialog"><div class="chart-video-preview-head"><b id="chart-video-preview-title">Preview</b><div class="chart-video-preview-actions"><button type="button" id="chart-video-preview-back" title="Previous">←</button><button type="button" id="chart-video-preview-next" title="Next">→</button><button type="button" id="chart-video-preview-download">↓ Download</button><button type="button" id="close-chart-video-preview">✕</button></div></div><video id="chart-video-preview-player" controls playsinline></video></dialog><div id="toast"></div>
   <script src="/sha256.js"></script>
+  <dialog id="voice-studio" class="voice-studio">
+  <div class="voice-head"><h2>Voice Studio</h2><button id="voice-close" type="button">Close</button></div>
+  <p id="voice-status" role="status"></p>
+  <form id="voice-form">
+    <label>Template<select id="voice-template"><option value="">Custom</option><option value="drop">DJ drop</option><option value="wedding">Wedding</option><option value="birthday">Birthday</option><option value="corporate">Corporate</option><option value="closing">Last call</option></select></label>
+    <label>Title<input name="title" maxlength="100" required></label>
+    <label>Announcement<textarea name="text" maxlength="1000" rows="5" required></textarea></label>
+    <label>Voice<select name="voice" id="voice-select"></select></label>
+    <div class="voice-effects">
+      <label>Speed <input name="speed" type="number" min=".7" max="1.4" step=".05" value="1"></label>
+      <label>Pitch (semitones)<input name="pitch" type="number" min="-6" max="6" step="1" value="0"></label>
+      <label>Reverb (0–1)<input name="reverb" type="number" min="0" max="1" step=".1" value="0"></label>
+      <label>Echo (0–1)<input name="echo" type="number" min="0" max="1" step=".1" value="0"></label>
+      <label>Volume (dB)<input name="volume" type="number" min="-12" max="6" step="1" value="0"></label>
+    </div>
+    <button class="primary" id="voice-generate" type="submit">Generate audio</button>
+  </form>
+  <h3>Generated audio library</h3>
+  <label>DJ drive category<select id="voice-category"><option>DJ Drops</option><option>Weddings</option><option>Birthdays</option><option>Corporate</option><option>Announcements</option></select></label>
+  <div id="voice-library"></div>
+</dialog>
   <script src="/app.js"></script>
+  <script src="/voice-studio.js"></script>
 </body>
 </html>
