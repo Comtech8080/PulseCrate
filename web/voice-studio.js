@@ -2,7 +2,8 @@
   const el = id => document.getElementById(id);
   const modal = el("voice-studio"), form = el("voice-form"), status = el("voice-status");
   const generate = el("voice-generate"), voices = el("voice-select");
-  let ready = false, drive = false, busy = false;
+  let ready = false, drive = false, busy = false, poll = null;
+  const controls = ['voice-install','voice-repair','voice-reinstall'];
   const templates = {
     drop: ["DJ drop", "You're in the mix with DJ EMMVEE!"],
     wedding: ["Wedding introduction", "Ladies and gentlemen, please welcome our newlyweds!"],
@@ -23,6 +24,7 @@
   }
   async function refresh() {
     const info = await api("status");
+    renderInstall(info);
     ready = info.ready; drive = info.drive;
     generate.disabled = !ready || busy;
     const current = voices.value;
@@ -32,9 +34,40 @@
     }
     if (current) voices.value = current;
     status.textContent = ready ? (drive ? "Local voice engine ready · DJ drive connected" : "Local voice engine ready · No DJ drive selected") :
-      "Local AI runtime not installed. Ask your server administrator to follow Voice Studio setup.";
+      "Local AI runtime not installed or installing. Use the AI Voice Engine controls above.";
     await library();
   }
+  function renderInstall(info) {
+    const job = info.installation || {stage:"idle",percent:0,message:""};
+    const running = job.stage === "installing";
+    ready = info.ready; generate.disabled = !ready || busy;
+    el("voice-install").disabled = running || busy || ready;
+    el("voice-repair").disabled = running || busy;
+    el("voice-reinstall").disabled = running || busy;
+    el("voice-install-progress").value = job.percent;
+    el("voice-install-percent").textContent = job.percent + "%";
+    el("voice-install-detail").textContent = job.message;
+    if (running && !poll) poll = setInterval(async () => {
+      try {
+        const next = await api("status"); renderInstall(next);
+        if(next.installation.stage !== "installing") {clearInterval(poll); poll=null; await refresh();}
+      } catch(e) {el("voice-install-detail").textContent=e.message;}
+    },3000);
+  }
+  controls.forEach((id,i) => el(id).addEventListener("click", async () => {
+    if (i===2 && !confirm("Reinstall the AI engine? Your saved audio is preserved.")) return;
+    controls.forEach(k=>el(k).disabled=true);
+    try {await api("install",{mode:["install","repair","reinstall"][i]}); await refresh();}
+    catch(e){el("voice-install-detail").textContent=e.message; controls.forEach(k=>el(k).disabled=false);}
+  }));
+  function updateRanges() {
+    form.querySelectorAll('input[type="range"]').forEach(input => {
+      let output=input.parentElement.querySelector("output");
+      if(!output){output=node("output");input.parentElement.append(output);}
+      output.textContent=input.value;
+    });
+  }
+  form.addEventListener("input",updateRanges); updateRanges();
   async function library() {
     const rows = await api("library"), list = el("voice-library");
     list.replaceChildren();
@@ -64,6 +97,7 @@
       reuse.addEventListener("click", () => {
         for (const key of ["title","text","voice","speed","pitch","reverb","echo","volume"])
           if (row[key] !== undefined) form.elements.namedItem(key).value = row[key];
+        updateRanges();
       });
       actions.append(reuse); item.append(actions); list.append(item);
     }
@@ -73,7 +107,7 @@
     try { await refresh(); } catch(e) {status.textContent=e.message;}
   });
   el("voice-close").addEventListener("click", () => modal.close());
-  modal.addEventListener("close", () => modal.querySelectorAll("audio").forEach(a => a.pause()));
+  modal.addEventListener("close", () => {modal.querySelectorAll("audio").forEach(a => a.pause()); if(poll){clearInterval(poll);poll=null;}});
   el("voice-template").addEventListener("change", e => {
     const t = templates[e.target.value]; if(t) {form.elements.title.value=t[0]; form.elements.text.value=t[1];}
   });

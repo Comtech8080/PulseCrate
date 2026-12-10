@@ -268,12 +268,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         try:
-            if parsed.path in ("/api/voice/generate", "/api/voice/save"):
+            if parsed.path in ("/api/voice/generate", "/api/voice/save", "/api/voice/install"):
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("JSON required")
                 values = self.read_json()
                 if not isinstance(values, dict):
                     raise ValueError("Invalid request")
+                if parsed.path == "/api/voice/install":
+                    return self.json_response(self.app.voice.installer.start(values.get("mode", "install")), 202)
                 if parsed.path == "/api/voice/generate":
                     return self.json_response(self.app.voice.generate(values), 201)
                 return self.json_response(self.app.voice.save(values), 201)

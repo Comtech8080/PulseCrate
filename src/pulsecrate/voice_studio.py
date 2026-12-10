@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from .voice_install import EngineInstaller
 
 VOICES = {
     "af_heart": "Heart (female)", "af_bella": "Bella (female)",
@@ -35,9 +36,11 @@ class VoiceStudio:
         self.root = Path(config["data_dir"]) / "voice-studio"
         self.runtime = Path(config.get("voice_python", self.root / "venv/bin/python"))
         self.gate = threading.Lock()
+        self.installer = EngineInstaller(self.root, self.runtime, self.gate)
 
     def status(self):
-        return {"ready": self.runtime.is_file() and bool(shutil.which("ffmpeg")),
+        return {"ready": self.runtime.is_file() and bool(shutil.which("ffmpeg")) and self.installer.status()["stage"] != "installing",
+                "installation": self.installer.status(),
                 "voices": VOICES, "drive": self.drive_available()}
 
     def drive_available(self):

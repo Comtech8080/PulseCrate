@@ -221,19 +221,23 @@
   <dialog id="voice-studio" class="voice-studio">
   <div class="voice-head"><h2>Voice Studio</h2><button id="voice-close" type="button">Close</button></div>
   <p id="voice-status" role="status"></p>
+  <section class="voice-engine"><h3>AI Voice Engine</h3><p>Kokoro 82M · Local CPU · Six voices · No subscription</p>
+  <div class="voice-actions"><button type="button" id="voice-install">Install AI Voice Engine</button><button type="button" id="voice-repair">Repair</button><button type="button" id="voice-reinstall">Reinstall</button></div>
+  <progress id="voice-install-progress" max="100" value="0"></progress><output id="voice-install-percent">0%</output>
+  <pre id="voice-install-detail" role="status"></pre><small>Progress reflects installation stages, not download bytes. Initial setup requires internet and several GB of free storage.</small></section>
   <form id="voice-form">
     <label>Template<select id="voice-template"><option value="">Custom</option><option value="drop">DJ drop</option><option value="wedding">Wedding</option><option value="birthday">Birthday</option><option value="corporate">Corporate</option><option value="closing">Last call</option></select></label>
     <label>Title<input name="title" maxlength="100" required></label>
     <label>Announcement<textarea name="text" maxlength="1000" rows="5" required></textarea></label>
     <label>Voice<select name="voice" id="voice-select"></select></label>
     <div class="voice-effects">
-      <label>Speed <input name="speed" type="number" min=".7" max="1.4" step=".05" value="1"></label>
-      <label>Pitch (semitones)<input name="pitch" type="number" min="-6" max="6" step="1" value="0"></label>
-      <label>Reverb (0–1)<input name="reverb" type="number" min="0" max="1" step=".1" value="0"></label>
-      <label>Echo (0–1)<input name="echo" type="number" min="0" max="1" step=".1" value="0"></label>
-      <label>Volume (dB)<input name="volume" type="number" min="-12" max="6" step="1" value="0"></label>
+      <label>Speed <input name="speed" type="range" min=".7" max="1.4" step=".05" value="1"></label>
+      <label>Pitch (semitones)<input name="pitch" type="range" min="-6" max="6" step="1" value="0"></label>
+      <label>Reverb (0–1)<input name="reverb" type="range" min="0" max="1" step=".1" value="0"></label>
+      <label>Echo (0–1)<input name="echo" type="range" min="0" max="1" step=".1" value="0"></label>
+      <label>Volume (dB)<input name="volume" type="range" min="-12" max="6" step="1" value="0"></label>
     </div>
-    <button class="primary" id="voice-generate" type="submit">Generate audio</button>
+    <div class="voice-generate-bar"><button class="primary" id="voice-generate" type="submit">Generate audio</button></div>
   </form>
   <h3>Generated audio library</h3>
   <label>DJ drive category<select id="voice-category"><option>DJ Drops</option><option>Weddings</option><option>Birthdays</option><option>Corporate</option><option>Announcements</option></select></label>
