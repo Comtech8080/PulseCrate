@@ -87,6 +87,7 @@ class ChartService:
     SHAZAM_VIRAL_URL = "https://www.shazam.com/charts/viral/canada"
     OFFICIAL_SINGLES_URL = "https://www.officialcharts.com/charts/singles-chart/"
     OFFICIAL_DOWNLOADS_URL = "https://www.officialcharts.com/charts/singles-downloads-chart/"
+    BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15"
 
     @staticmethod
     def annual_url(year):
@@ -222,7 +223,7 @@ class ChartService:
         return f"https://rss.applemarketingtools.com/api/v2/{country}/music/most-played/100/songs.json"
 
     def _itunes_chart(self, country):
-        payload = json.loads(self._request(self.itunes_url(country), timeout=12).decode("utf-8"))
+        payload = json.loads(self._request(self.itunes_url(country), timeout=30).decode("utf-8"))
         results = payload.get("feed", {}).get("results", [])
         rows = []
         for index, item in enumerate(results[:100], 1):
@@ -239,7 +240,7 @@ class ChartService:
 
     def _billboard_chart(self, url):
         request = Request(url, headers={
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            "User-Agent": self.BROWSER_UA,
         })
         with self.opener(request, timeout=40) as response:
             page = response.read().decode("utf-8", errors="replace")
@@ -262,7 +263,7 @@ class ChartService:
         return rows[:100]
 
     def _official_singles_chart(self, url):
-        request = Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"})
+        request = Request(url, headers={"User-Agent": self.BROWSER_UA})
         with self.opener(request, timeout=40) as response:
             page = response.read().decode("utf-8", errors="replace")
         page = page.replace("<wbr>", "").replace("<wbr/>", "")
@@ -284,7 +285,7 @@ class ChartService:
         return rows
 
     def _shazam_chart(self, url, limit=50):
-        request = Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"})
+        request = Request(url, headers={"User-Agent": self.BROWSER_UA})
         with self.opener(request, timeout=40) as response:
             page = response.read().decode("utf-8", errors="replace")
         titles = re.findall(r'data-test-id="charts_userevent_list_songTitle"[^>]*>([^<]+)</a>', page)
