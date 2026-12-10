@@ -3,6 +3,8 @@ name: Publish release
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    paths: ['VERSION', '.github/workflows/release.yml']
 
 permissions:
   contents: write
@@ -23,21 +25,23 @@ jobs:
         run: bash scripts/build-deb.sh
       - name: Verify tag matches VERSION
         run: |
-          tag="${GITHUB_REF_NAME#v}"
           ver="$(tr -d '\r\n' < VERSION)"
-          test "$tag" = "$ver" || { echo "::error::Tag $GITHUB_REF_NAME does not match VERSION $ver"; exit 1; }
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            test "$tag" = "$ver" || { echo "::error::Tag $GITHUB_REF_NAME does not match VERSION $ver"; exit 1; }
+          fi
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          ver="${tag#v}"
+          ver="$(tr -d '\r\n' < VERSION)"
+          tag="v$ver"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag already exists; skipping."
             exit 0
           fi
           if [[ "$ver" == *-beta* || "$ver" == *-rc* || "$ver" == *-alpha* || "$ver" == *-pre* || "$ver" == *~* ]]; then
-            gh release create "$tag" dist/*.deb --title "PulseCrate $ver" --notes "PulseCrate $ver" --prerelease
+            gh release create "$tag" dist/*.deb --target "$GITHUB_SHA" --title "PulseCrate $ver" --notes "PulseCrate $ver" --prerelease
           else
-            gh release create "$tag" dist/*.deb --title "PulseCrate $ver" --notes "PulseCrate $ver"
+            gh release create "$tag" dist/*.deb --target "$GITHUB_SHA" --title "PulseCrate $ver" --notes "PulseCrate $ver"
           fi
