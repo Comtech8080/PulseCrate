@@ -589,7 +589,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Pragma", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; media-src 'self' blob: https://*.dzcdn.net https://*.xtm-srv.com; style-src 'self'; script-src 'self'; img-src 'self' https://i.ytimg.com data:; frame-src https://www.youtube.com https://www.youtube-nocookie.com")
+        self.send_header("Content-Security-Policy", "default-src 'self'; media-src 'self' blob: https://*.dzcdn.net https://*.xtm-srv.com; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' https://i.ytimg.com data:; frame-src https://www.youtube.com https://www.youtube-nocookie.com")
         self.end_headers()
         self.wfile.write(content)
 
