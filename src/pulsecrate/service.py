@@ -1035,7 +1035,10 @@ class LibraryService:
         elif status == "review":
             sql += " AND approved=0"
         sql += " ORDER BY imported_at DESC, id DESC"
-        return [track_dict(row) for row in self.db.execute(sql, args)]
+        rows = [track_dict(row) for row in self.db.execute(sql, args)]
+        for item in rows:
+            item["missing"] = not Path(item.get("stored_path") or "").is_file()
+        return rows
 
     def get_settings(self):
         def safe_int(value, default):
@@ -1561,7 +1564,10 @@ class LibraryService:
 
     def get_track(self, track_id):
         row = self.db.execute("SELECT * FROM tracks WHERE id=?", (track_id,)).fetchone()
-        return track_dict(row) if row else None
+        track = track_dict(row) if row else None
+        if track:
+            track["missing"] = not Path(track.get("stored_path") or "").is_file()
+        return track
 
     def track_waveform(self, track_id):
         track = self.get_track(track_id)
