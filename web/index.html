@@ -68,7 +68,7 @@
       </div>
       <aside class="review" id="review-panel">
         <div class="review-heading"><span><small>METADATA REVIEW</small><h2 id="edit-heading">Select a track</h2></span><div class="review-heading-actions"><div class="review-navigation"><button type="button" id="review-previous" title="Previous song">← Previous</button><small id="review-position">0 of 0</small><button type="button" id="review-next" title="Next song">Next →</button></div><button type="button" id="review-fullscreen" title="Open metadata review full screen">⛶ Full screen</button></div></div>
-        <div class="review-media-column"><video id="player" controls></video></div>
+        <div class="review-media-column"><div id="missing-file-notice" class="missing-file-notice" hidden><b>⚠ File missing</b><span>This track's media file is no longer on the active drive. Re-download it from Xtendamix or YouTube.</span><div class="missing-file-actions"><button type="button" id="redownload-xtendamix">⬇ Xtendamix</button><button type="button" id="redownload-youtube">⬇ YouTube</button></div></div><video id="player" controls></video></div>
         <div class="review-core-column">
         <div class="review-fields"><label>Title<input id="title"></label><label>Artist<input id="artist"></label><label>Album<input id="album"></label><div class="two"><label>Year<input id="year" type="number" min="1000" max="2100"></label><label>BPM<input id="bpm" type="number" min="0" max="999" step="0.01"><small id="bpm-source"></small></label></div></div>
         <section class="genre-detection conflict-options" id="metadata-conflict-options" hidden>
@@ -124,6 +124,8 @@
   <div id="track-context-menu" class="context-menu" hidden>
     <button type="button" data-action="edit">✎ <span>Edit tags</span></button>
     <button type="button" data-action="rename">▣ <span>Rename file</span></button>
+    <button type="button" data-action="xtendamix" data-redownload>⬇ <span>Re-download (Xtendamix)</span></button>
+    <button type="button" data-action="youtube" data-redownload>⬇ <span>Re-download (YouTube)</span></button>
     <hr>
     <button type="button" data-action="delete" class="danger-action">⌫ <span>Delete</span></button>
   </div>
