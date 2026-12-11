@@ -45,7 +45,7 @@ class VoiceStudio:
         self.engines = {"kokoro":self.installer,"chatterbox":EngineInstaller(alt,alt/"venv/bin/python",self.gate,"chatterbox")}
 
     def engine(self, name):
-        if name not in self.engines:
+        if not isinstance(name,str) or name not in self.engines:
             raise ValueError("Unsupported voice engine")
         return self.engines[name]
 

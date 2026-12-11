@@ -36,7 +36,7 @@
     }catch(e){if(token===previewToken){message.textContent=e.message;wrap.hidden=true;}}
     finally{finished=true;clearInterval(timer);busy=false;generate.disabled=!ready;syncPreview();try{renderInstall(await api("status"));}catch(e){}}
   }
-  previewButtons[0].addEventListener("click",()=>preview("voice"));
+  previewButtons[0].addEventListener("click",()=>{const style=el("voice-sample-style").value;if(selected()?.samples?.[voices.value]?.includes(style)){const player=el("voice-sample-player");player.hidden=false;player.src="/api/voice/sample/"+engineSelect.value+"/"+voices.value+"/"+style;player.play().catch(()=>{});}else{el("voice-preview-status").textContent="Sample not cached. Use Build / refresh samples in Voice Engine Manager.";}});
   previewButtons[1].addEventListener("click",()=>preview("announcement"));
   const controls = ['voice-install','voice-repair','voice-reinstall','voice-cache'];
   const templates = {
