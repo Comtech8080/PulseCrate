@@ -14,7 +14,8 @@ class VoiceStudioTests(unittest.TestCase):
                 Path(cmd[-1]).write_bytes(b"test-audio")
             with patch.object(studio, "status", return_value={"ready": True}), patch.object(studio, "run", side_effect=fake_run):
                 self.assertEqual(studio.preview({"kind":"voice","voice":"af_heart"}), b"test-audio")
-                self.assertEqual(studio.preview({"kind":"announcement","text":"Hello"}), b"test-audio")
+                self.assertEqual(studio.preview({"kind":"announcement","text":"Hello","preview_job":"a"*32}), b"test-audio")
+            self.assertEqual(studio.status()["preview_progress"]["a"*32]["percent"],95)
             self.assertEqual(studio.library(), [])
             self.assertEqual(list(studio.root.glob("voice-preview-*")), [])
 

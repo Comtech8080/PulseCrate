@@ -237,7 +237,7 @@
       <label>Echo (0–1)<input name="echo" type="range" min="0" max="1" step=".1" value="0"></label>
       <label>Volume (dB)<input name="volume" type="range" min="-12" max="6" step="1" value="0"></label>
     </div>
-    <section class="voice-preview-panel"><h3>Announcement preview</h3><audio id="voice-preview-player" controls hidden></audio><p id="voice-preview-status" role="status">Listen before saving. Previews are not added to your library.</p></section><div class="voice-generate-bar"><button type="button" id="voice-preview-announcement" disabled>▶ Preview announcement</button><button class="primary" id="voice-generate" type="submit">Generate &amp; save</button></div>
+    <section class="voice-preview-panel"><h3>Announcement preview</h3><audio id="voice-preview-player" controls hidden></audio><div id="voice-preview-progress-wrap" hidden><progress id="voice-preview-progress" max="100" value="0" aria-label="Preview generation progress"></progress><output id="voice-preview-percent">0%</output></div><p id="voice-preview-status" role="status">Listen before saving. Previews are not added to your library.</p></section><div class="voice-generate-bar"><button type="button" id="voice-preview-announcement" disabled>▶ Preview announcement</button><button class="primary" id="voice-generate" type="submit">Generate &amp; save</button></div>
   </form>
   <h3>Generated audio library</h3>
   <label>DJ drive category<select id="voice-category"><option>DJ Drops</option><option>Weddings</option><option>Birthdays</option><option>Corporate</option><option>Announcements</option></select></label>

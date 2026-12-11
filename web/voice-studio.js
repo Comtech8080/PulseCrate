@@ -7,22 +7,29 @@
   const previewButtons = [el("voice-preview-sample"),el("voice-preview-announcement")];
   let previewUrl = null, previewToken = 0;
   function syncPreview(){previewButtons.forEach(b=>b.disabled=!ready||busy);}
-  function clearPreview(){previewToken++;previewPlayer.pause();previewPlayer.removeAttribute("src");previewPlayer.load();previewPlayer.hidden=true;if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}}
+  function clearPreview(){previewToken++;el("voice-preview-progress-wrap").hidden=true;previewPlayer.pause();previewPlayer.removeAttribute("src");previewPlayer.load();previewPlayer.hidden=true;if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}}
   async function preview(kind){
     if(!ready||busy)return;
     if(kind==="announcement"&&!form.elements.text.reportValidity())return;
     clearPreview();const token=previewToken;busy=true;generate.disabled=true;syncPreview();controls.forEach(k=>el(k).disabled=true);
-    const message=el("voice-preview-status");message.textContent="Generating preview…";
+    const message=el("voice-preview-status");message.textContent="Preparing preview…";
+    const job=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+    const bar=el("voice-preview-progress"), wrap=el("voice-preview-progress-wrap"), percent=el("voice-preview-percent");
+    function progress(n,label){bar.value=n;percent.textContent=n+"%";if(label)message.textContent=label;}
+    wrap.hidden=false;progress(0,"Preparing preview…");
+    let finished=false, polling=false;
+    const timer=setInterval(async()=>{if(finished||polling||token!==previewToken)return;polling=true;try{const info=await api("status");const p=info.preview_progress?.[job];if(!finished&&token===previewToken&&p)progress(p.percent,p.message+"…");}catch(e){}finally{polling=false;}},750);
     try{
-      const values={...Object.fromEntries(new FormData(form)),kind};
+      const values={...Object.fromEntries(new FormData(form)),kind,preview_job:job};
       const response=await fetch("/api/voice/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(values)});
       if(!response.ok){const data=await response.json();throw Error(data.error||"Preview failed");}
       const blob=await response.blob();if(token!==previewToken||!modal.open)return;
+      finished=true;progress(100);
       previewUrl=URL.createObjectURL(blob);previewPlayer.src=previewUrl;previewPlayer.hidden=false;
       message.textContent="Preview ready. Nothing has been saved.";
       try{await previewPlayer.play();}catch(e){message.textContent="Preview ready. Press Play to listen.";}
-    }catch(e){if(token===previewToken)message.textContent=e.message;}
-    finally{busy=false;generate.disabled=!ready;syncPreview();try{renderInstall(await api("status"));}catch(e){}}
+    }catch(e){if(token===previewToken){message.textContent=e.message;wrap.hidden=true;}}
+    finally{finished=true;clearInterval(timer);busy=false;generate.disabled=!ready;syncPreview();try{renderInstall(await api("status"));}catch(e){}}
   }
   previewButtons[0].addEventListener("click",()=>preview("voice"));
   previewButtons[1].addEventListener("click",()=>preview("announcement"));

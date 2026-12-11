@@ -37,11 +37,25 @@ class VoiceStudio:
         self.root = Path(config["data_dir"]) / "voice-studio"
         self.runtime = Path(config.get("voice_python", self.root / "venv/bin/python"))
         self.gate = threading.Lock()
+        self.progress_lock = threading.Lock()
+        self.preview_progress = {}
         self.installer = EngineInstaller(self.root, self.runtime, self.gate)
 
+    def set_preview_progress(self, job, percent, message):
+        if not job:
+            return
+        with self.progress_lock:
+            now = time.monotonic()
+            self.preview_progress = {k:v for k,v in self.preview_progress.items() if now-v[0]<900}
+            if len(self.preview_progress) >= 64 and job not in self.preview_progress:
+                self.preview_progress.pop(next(iter(self.preview_progress)))
+            self.preview_progress[job] = (now, {"percent":percent,"message":message})
+
     def status(self):
+        with self.progress_lock:
+            progress = {k:v[1] for k,v in self.preview_progress.items() if time.monotonic()-v[0]<900}
         return {"ready": self.runtime.is_file() and bool(shutil.which("ffmpeg")) and self.installer.status()["stage"] != "installing",
-                "installation": self.installer.status(),
+                "installation": self.installer.status(), "preview_progress": progress,
                 "voices": VOICES, "drive": self.drive_available()}
 
     def drive_available(self):
@@ -79,11 +93,14 @@ class VoiceStudio:
     def preview(self, values):
         if not isinstance(values, dict):
             raise ValueError("Invalid request")
+        job = values.get("preview_job")
+        if job is not None and (not isinstance(job,str) or not ID.fullmatch(job)):
+            raise ValueError("Invalid preview job")
         if values.get("kind") == "voice":
             values = {"voice": values.get("voice", "af_heart"), "text": "Welcome to PulseCrate. Let's get this party started!"}
-        return self.generate(values, preview=True)
+        return self.generate(values, preview=True, job=job)
 
-    def generate(self, values, preview=False):
+    def generate(self, values, preview=False, job=None):
         if not isinstance(values, dict):
             raise ValueError("Invalid request")
         text = str(values.get("text", "")).strip()
@@ -102,6 +119,7 @@ class VoiceStudio:
             raise ValueError("Another voice is being generated; try again after it finishes")
         folder = None
         try:
+            self.set_preview_progress(job, 5, "Preparing audio engine")
             clip_id = uuid.uuid4().hex
             if preview:
                 folder = Path(tempfile.mkdtemp(prefix="voice-preview-", dir=self.root))
@@ -110,8 +128,10 @@ class VoiceStudio:
                 folder.mkdir(parents=True)
             raw = folder / "raw.wav"
             env = dict(os.environ, HF_HOME=str(self.root / "models"), HF_HUB_OFFLINE="1")
+            self.set_preview_progress(job, 15, "Generating speech")
             self.run([str(self.runtime), str(Path(__file__).with_name("voice_worker.py")),
                       voice, str(speed), str(raw)], 300, input=text.encode("utf-8"), env=env)
+            self.set_preview_progress(job, 65, "Applying audio effects")
             ratio = 2 ** (pitch / 12)
             filters = [f"asetrate={24000*ratio:.5f}", "aresample=24000", f"atempo={1/ratio:.6f}"]
             if reverb:
@@ -122,10 +142,13 @@ class VoiceStudio:
             wav = folder / "audio.wav"
             self.run(["ffmpeg","-nostdin","-v","error","-i",str(raw),"-af",",".join(filters),
                       "-ar","44100","-c:a","pcm_s16le",str(wav)], 60)
+            self.set_preview_progress(job, 85, "Encoding MP3")
             self.run(["ffmpeg","-nostdin","-v","error","-i",str(wav),"-c:a","libmp3lame",
                       "-b:a","192k",str(folder / "audio.mp3")], 60)
             if preview:
-                return (folder / "audio.mp3").read_bytes()
+                audio = (folder / "audio.mp3").read_bytes()
+                self.set_preview_progress(job, 95, "Sending preview to browser")
+                return audio
             raw.unlink()
             row = {"id": clip_id, "title": title, "text": text, "voice": voice,
                    "created": time.time(), "speed": speed, "pitch": pitch, "reverb": reverb,

@@ -18,7 +18,7 @@ PY
 find "$STAGE/usr/lib/pulsecrate/pulsecrate" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$STAGE/usr/lib/pulsecrate/pulsecrate" -type f -name "*.pyc" -delete
 cp -a "$ROOT/web/." "$STAGE/usr/share/pulsecrate/web/"
-sed -i "s#/app.js#/app.js?v=$VERSION#g; s#/app.css#/app.css?v=$VERSION#g; s#/progress.css#/progress.css?v=$VERSION#g; s#/sha256.js#/sha256.js?v=$VERSION#g" "$STAGE/usr/share/pulsecrate/web/index.html"
+sed -i "s#/app.js#/app.js?v=$VERSION#g; s#/app.css#/app.css?v=$VERSION#g; s#/progress.css#/progress.css?v=$VERSION#g; s#/sha256.js#/sha256.js?v=$VERSION#g; s#/voice-studio.js#/voice-studio.js?v=$VERSION#g; s#/voice-studio.css#/voice-studio.css?v=$VERSION#g" "$STAGE/usr/share/pulsecrate/web/index.html"
 cp -a "$ROOT/migrations/." "$STAGE/usr/share/pulsecrate/migrations/"
 cp "$ROOT/config/config.default.json" "$STAGE/usr/share/pulsecrate/config.default.json"
 cp "$ROOT/docs/installed-README.md" "$STAGE/usr/share/doc/pulsecrate/README.md"
