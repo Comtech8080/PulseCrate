@@ -3,6 +3,29 @@
   const modal = el("voice-studio"), form = el("voice-form"), status = el("voice-status");
   const generate = el("voice-generate"), voices = el("voice-select");
   let ready = false, drive = false, busy = false, poll = null;
+  const previewPlayer = el("voice-preview-player");
+  const previewButtons = [el("voice-preview-sample"),el("voice-preview-announcement")];
+  let previewUrl = null, previewToken = 0;
+  function syncPreview(){previewButtons.forEach(b=>b.disabled=!ready||busy);}
+  function clearPreview(){previewToken++;previewPlayer.pause();previewPlayer.removeAttribute("src");previewPlayer.load();previewPlayer.hidden=true;if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null;}}
+  async function preview(kind){
+    if(!ready||busy)return;
+    if(kind==="announcement"&&!form.elements.text.reportValidity())return;
+    clearPreview();const token=previewToken;busy=true;generate.disabled=true;syncPreview();controls.forEach(k=>el(k).disabled=true);
+    const message=el("voice-preview-status");message.textContent="Generating preview…";
+    try{
+      const values={...Object.fromEntries(new FormData(form)),kind};
+      const response=await fetch("/api/voice/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(values)});
+      if(!response.ok){const data=await response.json();throw Error(data.error||"Preview failed");}
+      const blob=await response.blob();if(token!==previewToken||!modal.open)return;
+      previewUrl=URL.createObjectURL(blob);previewPlayer.src=previewUrl;previewPlayer.hidden=false;
+      message.textContent="Preview ready. Nothing has been saved.";
+      try{await previewPlayer.play();}catch(e){message.textContent="Preview ready. Press Play to listen.";}
+    }catch(e){if(token===previewToken)message.textContent=e.message;}
+    finally{busy=false;generate.disabled=!ready;syncPreview();try{renderInstall(await api("status"));}catch(e){}}
+  }
+  previewButtons[0].addEventListener("click",()=>preview("voice"));
+  previewButtons[1].addEventListener("click",()=>preview("announcement"));
   const controls = ['voice-install','voice-repair','voice-reinstall'];
   const templates = {
     drop: ["DJ drop", "You're in the mix with DJ EMMVEE!"],
@@ -26,7 +49,7 @@
     const info = await api("status");
     renderInstall(info);
     ready = info.ready; drive = info.drive;
-    generate.disabled = !ready || busy;
+    generate.disabled = !ready || busy; syncPreview();
     const current = voices.value;
     voices.replaceChildren();
     for (const [id, label] of Object.entries(info.voices)) {
@@ -40,7 +63,7 @@
   function renderInstall(info) {
     const job = info.installation || {stage:"idle",percent:0,message:""};
     const running = job.stage === "installing";
-    ready = info.ready; generate.disabled = !ready || busy;
+    ready = info.ready; generate.disabled = !ready || busy; syncPreview();
     el("voice-install").disabled = running || busy || ready;
     el("voice-repair").disabled = running || busy;
     el("voice-reinstall").disabled = running || busy;
@@ -67,7 +90,7 @@
       output.textContent=input.value;
     });
   }
-  form.addEventListener("input",updateRanges); updateRanges();
+  form.addEventListener("input",()=>{updateRanges();if(previewUrl){clearPreview();el("voice-preview-status").textContent="Settings changed. Generate a new preview.";}}); updateRanges();
   async function library() {
     const rows = await api("library"), list = el("voice-library");
     list.replaceChildren();
@@ -107,17 +130,17 @@
     try { await refresh(); } catch(e) {status.textContent=e.message;}
   });
   el("voice-close").addEventListener("click", () => modal.close());
-  modal.addEventListener("close", () => {modal.querySelectorAll("audio").forEach(a => a.pause()); if(poll){clearInterval(poll);poll=null;}});
+  modal.addEventListener("close", () => {clearPreview(); modal.querySelectorAll("audio").forEach(a => a.pause()); if(poll){clearInterval(poll);poll=null;}});
   el("voice-template").addEventListener("change", e => {
     const t = templates[e.target.value]; if(t) {form.elements.title.value=t[0]; form.elements.text.value=t[1];}
   });
   form.addEventListener("submit", async e => {
     e.preventDefault(); if (busy || !ready) return;
-    busy = true; generate.disabled = true; status.textContent = "Generating local audio…";
+    busy = true; generate.disabled = true; syncPreview(); status.textContent = "Generating local audio…";
     try {
       await api("generate",Object.fromEntries(new FormData(form)));
       await library(); status.textContent = "Audio generated and saved in your Voice Studio library.";
     } catch(e) {status.textContent=e.message;}
-    finally {busy=false; generate.disabled=!ready;}
+    finally {busy=false; generate.disabled=!ready; syncPreview();}
   });
 })();

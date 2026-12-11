@@ -1,9 +1,21 @@
 import tempfile
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 from pulsecrate.voice_studio import VoiceStudio, bounded
 
 class VoiceStudioTests(unittest.TestCase):
+    def test_preview_does_not_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            studio = VoiceStudio({"data_dir": tmp})
+            def fake_run(cmd, timeout, **kwargs):
+                Path(cmd[-1]).write_bytes(b"test-audio")
+            with patch.object(studio, "status", return_value={"ready": True}), patch.object(studio, "run", side_effect=fake_run):
+                self.assertEqual(studio.preview({"kind":"voice","voice":"af_heart"}), b"test-audio")
+                self.assertEqual(studio.preview({"kind":"announcement","text":"Hello"}), b"test-audio")
+            self.assertEqual(studio.library(), [])
+            self.assertEqual(list(studio.root.glob("voice-preview-*")), [])
+
     def test_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             studio = VoiceStudio({"data_dir": tmp})

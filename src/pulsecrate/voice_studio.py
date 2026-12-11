@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -75,7 +76,14 @@ class VoiceStudio:
             detail = getattr(exc, "stderr", b"") or b""
             raise ValueError("Voice processing failed: " + detail.decode(errors="replace")[-500:]) from None
 
-    def generate(self, values):
+    def preview(self, values):
+        if not isinstance(values, dict):
+            raise ValueError("Invalid request")
+        if values.get("kind") == "voice":
+            values = {"voice": values.get("voice", "af_heart"), "text": "Welcome to PulseCrate. Let's get this party started!"}
+        return self.generate(values, preview=True)
+
+    def generate(self, values, preview=False):
         if not isinstance(values, dict):
             raise ValueError("Invalid request")
         text = str(values.get("text", "")).strip()
@@ -95,8 +103,11 @@ class VoiceStudio:
         folder = None
         try:
             clip_id = uuid.uuid4().hex
-            folder = self.root / "clips" / clip_id
-            folder.mkdir(parents=True)
+            if preview:
+                folder = Path(tempfile.mkdtemp(prefix="voice-preview-", dir=self.root))
+            else:
+                folder = self.root / "clips" / clip_id
+                folder.mkdir(parents=True)
             raw = folder / "raw.wav"
             env = dict(os.environ, HF_HOME=str(self.root / "models"), HF_HUB_OFFLINE="1")
             self.run([str(self.runtime), str(Path(__file__).with_name("voice_worker.py")),
@@ -113,6 +124,8 @@ class VoiceStudio:
                       "-ar","44100","-c:a","pcm_s16le",str(wav)], 60)
             self.run(["ffmpeg","-nostdin","-v","error","-i",str(wav),"-c:a","libmp3lame",
                       "-b:a","192k",str(folder / "audio.mp3")], 60)
+            if preview:
+                return (folder / "audio.mp3").read_bytes()
             raw.unlink()
             row = {"id": clip_id, "title": title, "text": text, "voice": voice,
                    "created": time.time(), "speed": speed, "pitch": pitch, "reverb": reverb,
@@ -124,6 +137,8 @@ class VoiceStudio:
                 shutil.rmtree(folder, ignore_errors=True)
             raise
         finally:
+            if preview and folder:
+                shutil.rmtree(folder, ignore_errors=True)
             self.gate.release()
 
     def save(self, values):
