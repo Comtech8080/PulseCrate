@@ -3,6 +3,8 @@ from unittest.mock import patch
 import unittest
 from pathlib import Path
 from pulsecrate.voice_studio import VoiceStudio, bounded
+from pulsecrate.voice_install import compatible_python
+from types import SimpleNamespace
 
 class VoiceStudioTests(unittest.TestCase):
     def test_preview_does_not_save(self):
@@ -15,6 +17,13 @@ class VoiceStudioTests(unittest.TestCase):
                 self.assertEqual(studio.preview({"kind":"announcement","text":"Hello"}), b"test-audio")
             self.assertEqual(studio.library(), [])
             self.assertEqual(list(studio.root.glob("voice-preview-*")), [])
+
+    def test_python_compatibility(self):
+        self.assertFalse(compatible_python(None))
+        with patch("pulsecrate.voice_install.subprocess.run", return_value=SimpleNamespace(returncode=1)):
+            self.assertFalse(compatible_python("/usr/bin/python3.14"))
+        with patch("pulsecrate.voice_install.subprocess.run", return_value=SimpleNamespace(returncode=0)):
+            self.assertTrue(compatible_python("/usr/bin/python3.12"))
 
     def test_validation(self):
         with tempfile.TemporaryDirectory() as tmp:

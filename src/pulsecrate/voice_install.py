@@ -20,6 +20,17 @@ for voice in ('af_heart','af_bella','af_sarah','am_adam','am_michael','am_onyx')
     sf.write(sys.argv[1], np.concatenate(chunks), 24000)
 """
 
+def compatible_python(path):
+    if not path:
+        return False
+    try:
+        return subprocess.run([str(path), "-c",
+            "import sys; raise SystemExit(0 if (3,10) <= sys.version_info[:2] < (3,13) else 1)"],
+            timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 class EngineInstaller:
     def __init__(self, root, runtime, gate):
         self.root, self.runtime, self.gate = root, runtime, gate
@@ -67,12 +78,28 @@ class EngineInstaller:
                 if backup.exists() and not active.exists():
                     backup.rename(active)
                 shutil.rmtree(stage,ignore_errors=True)
-                # Use an existing compatible interpreter when available.
-                python = next((p for p in (shutil.which("python3.12"),shutil.which("python3.13"),sys.executable) if p),sys.executable)
-                run([python,"-m","venv",str(stage)],180)
-                py = str(stage / "bin/python")
-                env = dict(os.environ,HF_HOME=str(self.root/"models"),PIP_DISABLE_PIP_VERSION_CHECK="1",PYTHONNOUSERSITE="1")
+                env = dict(os.environ,HF_HOME=str(self.root/"models"),PIP_DISABLE_PIP_VERSION_CHECK="1",PYTHONNOUSERSITE="1",
+                           UV_PYTHON_INSTALL_DIR=str(self.root/"python"),UV_CACHE_DIR=str(self.root/"uv-cache"),
+                           UV_PYTHON_BIN_DIR=str(self.root/"python-bin"))
                 env.pop("HF_HUB_OFFLINE",None)
+                python = next((p for p in (shutil.which("python3.12"),shutil.which("python3.11"),
+                                           shutil.which("python3.10"),sys.executable) if compatible_python(p)),None)
+                if python:
+                    run([python,"-m","venv",str(stage)],180,env)
+                else:
+                    self.set("installing",12,"Installing isolated Python 3.12 for Kokoro")
+                    bootstrap = self.root / "uv-bootstrap"
+                    if not (bootstrap / "bin/python").is_file():
+                        run([sys.executable,"-m","venv",str(bootstrap)],180,env)
+                    uv_python = str(bootstrap/"bin/python")
+                    run([uv_python,"-m","pip","install","--index-url","https://pypi.org/simple","uv==0.9.18"],300,env)
+                    uv = str(bootstrap/"bin/uv")
+                    run([uv,"python","install","3.12","--no-bin"],900,env)
+                    run([uv,"venv","--managed-python","--python","3.12","--seed",str(stage)],300,env)
+                py = str(stage / "bin/python")
+                if not compatible_python(py):
+                    raise RuntimeError("Kokoro requires Python 3.10–3.12; compatible environment could not be created")
+                run([py,"--version"],15,env)
                 self.set("installing",25,"Installing CPU speech dependencies")
                 run([py,"-m","pip","install","--index-url","https://download.pytorch.org/whl/cpu","torch"],1800,env)
                 self.set("installing",45,"Installing Kokoro and audio libraries")
