@@ -3,3 +3,5 @@ body dialog#voice-studio.voice-studio{width:min(1040px,94vw);max-width:94vw;max-
 .voice-preview-panel{border:1px solid #8885;border-radius:12px;padding:12px}.voice-preview-panel audio[hidden]{display:none}.voice-generate-bar{display:flex;gap:10px;flex-wrap:wrap}.voice-generate-bar button{flex:1;width:auto;min-width:140px}
 
 #voice-preview-progress-wrap:not([hidden]){display:flex;align-items:center;gap:12px;margin:10px 0}#voice-preview-progress{flex:1;min-width:0;height:14px;accent-color:#8259ec}#voice-preview-percent{font-variant-numeric:tabular-nums;min-width:3em;text-align:right}
+
+#voice-sample-list{display:grid;gap:6px;max-height:230px;overflow:auto}#voice-sample-list button{text-align:left;flex:1}#voice-sample-player[hidden]{display:none}

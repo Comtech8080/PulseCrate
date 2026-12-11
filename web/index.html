@@ -221,11 +221,11 @@
   <dialog id="voice-studio" class="voice-studio">
   <div class="voice-head"><h2>Voice Studio</h2><button id="voice-close" type="button">Close</button></div>
   <p id="voice-status" role="status"></p>
-  <section class="voice-engine"><h3>AI Voice Engine</h3><p>Kokoro 82M · Local CPU · Six voices · No subscription</p>
-  <div class="voice-actions"><button type="button" id="voice-install">Install AI Voice Engine</button><button type="button" id="voice-repair">Repair</button><button type="button" id="voice-reinstall">Reinstall</button></div>
+  <section class="voice-engine"><h3>Voice Engine Manager</h3><label>Manage engine<select id="voice-manage-engine"><option value="kokoro">Kokoro 82M</option><option value="chatterbox">Chatterbox (expressive CPU)</option></select></label><p>Local CPU · No subscription</p>
+  <div class="voice-actions"><button type="button" id="voice-install">Install AI Voice Engine</button><button type="button" id="voice-repair">Repair</button><button type="button" id="voice-reinstall">Reinstall</button><button type="button" id="voice-cache">Build / refresh samples</button></div>
   <progress id="voice-install-progress" max="100" value="0"></progress><output id="voice-install-percent">0%</output>
   <pre id="voice-install-detail" role="status"></pre><small>Progress reflects installation stages, not download bytes. Initial setup requires internet and several GB of free storage.</small></section>
-  <form id="voice-form">
+  <form id="voice-form"><label>Installed engine<select id="voice-engine-select" name="engine"></select></label><section class="voice-preview-panel"><h3>Instant voice samples</h3><label>Sample style<select id="voice-sample-style"><option value="drop">DJ drop</option><option value="wedding">Wedding</option><option value="club">Nightclub</option><option value="radio">Radio</option><option value="natural">Natural</option></select></label><input id="voice-sample-search" placeholder="Search voices"><div id="voice-sample-list"></div><audio id="voice-sample-player" controls hidden></audio></section>
     <label>Template<select id="voice-template"><option value="">Custom</option><option value="drop">DJ drop</option><option value="wedding">Wedding</option><option value="birthday">Birthday</option><option value="corporate">Corporate</option><option value="closing">Last call</option></select></label>
     <label>Title<input name="title" maxlength="100" required></label>
     <label>Announcement<textarea name="text" maxlength="1000" rows="5" required></textarea></label>

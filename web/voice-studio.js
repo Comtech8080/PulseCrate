@@ -2,7 +2,12 @@
   const el = id => document.getElementById(id);
   const modal = el("voice-studio"), form = el("voice-form"), status = el("voice-status");
   const generate = el("voice-generate"), voices = el("voice-select");
-  let ready = false, drive = false, busy = false, poll = null;
+  let ready = false, drive = false, busy = false, poll = null, engineData = {};
+  const engineSelect=el("voice-engine-select"), manager=el("voice-manage-engine");
+  function selected(){return engineData[engineSelect.value];}
+  function populateVoices(){const old=voices.value;voices.replaceChildren();for(const [id,label] of Object.entries(selected()?.voices||{})){const o=node("option",label);o.value=id;voices.append(o);}if(Array.from(voices.options).some(o=>o.value===old))voices.value=old;ready=!!selected()?.installed&&!Object.values(engineData).some(e=>e.installation.stage==="installing");generate.disabled=!ready||busy;syncPreview();renderSamples();}
+  function renderSamples(){const list=el("voice-sample-list"), style=el("voice-sample-style").value, query=el("voice-sample-search").value.toLowerCase();list.replaceChildren();for(const [id,label] of Object.entries(selected()?.voices||{})){if(!label.toLowerCase().includes(query))continue;const row=node("div");row.className="voice-actions";const play=node("button","▶ "+label);play.type="button";play.disabled=!selected()?.samples?.[id]?.includes(style);play.onclick=()=>{voices.value=id;const player=el("voice-sample-player");player.hidden=false;player.src="/api/voice/sample/"+engineSelect.value+"/"+id+"/"+style;player.play().catch(()=>{});};row.append(play);if(play.disabled)row.append(node("small","Not cached"));list.append(row);}}
+  engineSelect.onchange=()=>{localStorage.setItem("pulsecrate-voice-engine",engineSelect.value);clearPreview();populateVoices();};manager.onchange=()=>renderInstall({engines:engineData});el("voice-sample-style").onchange=renderSamples;el("voice-sample-search").oninput=renderSamples;
   const previewPlayer = el("voice-preview-player");
   const previewButtons = [el("voice-preview-sample"),el("voice-preview-announcement")];
   let previewUrl = null, previewToken = 0;
@@ -33,7 +38,7 @@
   }
   previewButtons[0].addEventListener("click",()=>preview("voice"));
   previewButtons[1].addEventListener("click",()=>preview("announcement"));
-  const controls = ['voice-install','voice-repair','voice-reinstall'];
+  const controls = ['voice-install','voice-repair','voice-reinstall','voice-cache'];
   const templates = {
     drop: ["DJ drop", "You're in the mix with DJ EMMVEE!"],
     wedding: ["Wedding introduction", "Ladies and gentlemen, please welcome our newlyweds!"],
@@ -55,39 +60,34 @@
   async function refresh() {
     const info = await api("status");
     renderInstall(info);
-    ready = info.ready; drive = info.drive;
-    generate.disabled = !ready || busy; syncPreview();
-    const current = voices.value;
-    voices.replaceChildren();
-    for (const [id, label] of Object.entries(info.voices)) {
-      const option = node("option", label); option.value = id; voices.append(option);
-    }
-    if (current) voices.value = current;
+    drive = info.drive; const previous=engineSelect.value||localStorage.getItem("pulsecrate-voice-engine");engineSelect.replaceChildren();for(const [id,e] of Object.entries(engineData)){if(!e.installed)continue;const option=node("option",(id==="kokoro"?"Kokoro":"Chatterbox")+" "+e.version);option.value=id;engineSelect.append(option);}if(Array.from(engineSelect.options).some(o=>o.value===previous))engineSelect.value=previous;populateVoices();
     status.textContent = ready ? (drive ? "Local voice engine ready · DJ drive connected" : "Local voice engine ready · No DJ drive selected") :
       "Local AI runtime not installed or installing. Use the AI Voice Engine controls above.";
     await library();
   }
   function renderInstall(info) {
-    const job = info.installation || {stage:"idle",percent:0,message:""};
-    const running = job.stage === "installing";
-    ready = info.ready; generate.disabled = !ready || busy; syncPreview();
-    el("voice-install").disabled = running || busy || ready;
+    engineData=info.engines||engineData;
+    const managed=engineData[manager.value];const active=Object.values(engineData).find(e=>e.installation.stage==="installing");const job=(active||managed)?.installation||{stage:"idle",percent:0,message:""};
+    const running=!!active;
+    ready=!!selected()?.installed&&!running;generate.disabled=!ready||busy;syncPreview();
+    el("voice-install").disabled = running || busy || !!managed?.installed;
     el("voice-repair").disabled = running || busy;
-    el("voice-reinstall").disabled = running || busy;
+    el("voice-reinstall").disabled = running || busy || !managed?.installed;
+    el("voice-cache").disabled=running||busy||!managed?.installed;
     el("voice-install-progress").value = job.percent;
     el("voice-install-percent").textContent = job.percent + "%";
     el("voice-install-detail").textContent = job.message;
     if (running && !poll) poll = setInterval(async () => {
       try {
         const next = await api("status"); renderInstall(next);
-        if(next.installation.stage !== "installing") {clearInterval(poll); poll=null; await refresh();}
+        if(!Object.values(next.engines).some(e=>e.installation.stage==="installing")) {clearInterval(poll); poll=null; await refresh();}
       } catch(e) {el("voice-install-detail").textContent=e.message;}
     },3000);
   }
   controls.forEach((id,i) => el(id).addEventListener("click", async () => {
     if (i===2 && !confirm("Reinstall the AI engine? Your saved audio is preserved.")) return;
     controls.forEach(k=>el(k).disabled=true);
-    try {await api("install",{mode:["install","repair","reinstall"][i]}); await refresh();}
+    try {await api("install",{mode:["install","repair","reinstall","samples"][i],engine:manager.value}); await refresh();}
     catch(e){el("voice-install-detail").textContent=e.message; controls.forEach(k=>el(k).disabled=false);}
   }));
   function updateRanges() {
@@ -125,6 +125,7 @@
       }
       const reuse = node("button","Reuse settings"); reuse.type = "button";
       reuse.addEventListener("click", () => {
+        if(row.engine&&Array.from(engineSelect.options).some(o=>o.value===row.engine)){engineSelect.value=row.engine;populateVoices();}
         for (const key of ["title","text","voice","speed","pitch","reverb","echo","volume"])
           if (row[key] !== undefined) form.elements.namedItem(key).value = row[key];
         updateRanges();

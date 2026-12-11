@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 from .voice_install import EngineInstaller
+from .voice_catalog import CATALOG, SAMPLES
 
 VOICES = {
     "af_heart": "Heart (female)", "af_bella": "Bella (female)",
@@ -40,6 +41,29 @@ class VoiceStudio:
         self.progress_lock = threading.Lock()
         self.preview_progress = {}
         self.installer = EngineInstaller(self.root, self.runtime, self.gate)
+        alt = self.root / "chatterbox"
+        self.engines = {"kokoro":self.installer,"chatterbox":EngineInstaller(alt,alt/"venv/bin/python",self.gate,"chatterbox")}
+
+    def engine(self, name):
+        if name not in self.engines:
+            raise ValueError("Unsupported voice engine")
+        return self.engines[name]
+
+    def sample(self, engine, voice, style):
+        inst = self.engine(engine)
+        if voice not in CATALOG[engine] or style not in SAMPLES:
+            raise ValueError("Unknown sample")
+        path = inst.root/"samples"/(voice+"-"+style+".mp3")
+        if not path.is_file():
+            raise ValueError("Sample not cached yet")
+        return path
+
+    def engine_info(self):
+        result = {}
+        for name, inst in self.engines.items():
+            version = inst.root/"engine-version"
+            result[name] = {"installed":inst.runtime.is_file(),"version":version.read_text().strip() if version.is_file() else ("0.9.4" if name=="kokoro" else "0.1.7"),"installation":inst.status(),"voices":CATALOG[name],"samples":{voice:[style for style in SAMPLES if (inst.root/"samples"/(voice+"-"+style+".mp3")).is_file()] for voice in CATALOG[name]}}
+        return result
 
     def set_preview_progress(self, job, percent, message):
         if not job:
@@ -55,7 +79,7 @@ class VoiceStudio:
         with self.progress_lock:
             progress = {k:v[1] for k,v in self.preview_progress.items() if time.monotonic()-v[0]<900}
         return {"ready": self.runtime.is_file() and bool(shutil.which("ffmpeg")) and self.installer.status()["stage"] != "installing",
-                "installation": self.installer.status(), "preview_progress": progress,
+                "installation": self.installer.status(), "engines":self.engine_info(),"preview_progress": progress,
                 "voices": VOICES, "drive": self.drive_available()}
 
     def drive_available(self):
@@ -97,7 +121,7 @@ class VoiceStudio:
         if job is not None and (not isinstance(job,str) or not ID.fullmatch(job)):
             raise ValueError("Invalid preview job")
         if values.get("kind") == "voice":
-            values = {"voice": values.get("voice", "af_heart"), "text": "Welcome to PulseCrate. Let's get this party started!"}
+            values = {"engine":values.get("engine","kokoro"),"voice": values.get("voice", "af_heart"), "text": "Welcome to PulseCrate. Let's get this party started!"}
         return self.generate(values, preview=True, job=job)
 
     def generate(self, values, preview=False, job=None):
@@ -105,15 +129,17 @@ class VoiceStudio:
             raise ValueError("Invalid request")
         text = str(values.get("text", "")).strip()
         title = str(values.get("title", "")).strip() or "DJ announcement"
+        engine = values.get("engine","kokoro")
+        inst = self.engine(engine)
         voice = values.get("voice", "af_heart")
-        if not text or len(text) > 1000 or len(title) > 100 or voice not in VOICES:
+        if not text or len(text) > 1000 or len(title) > 100 or voice not in CATALOG[engine]:
             raise ValueError("Enter up to 1000 characters, a valid voice and a short title")
         speed = bounded(values, "speed", 1, .7, 1.4)
         pitch = bounded(values, "pitch", 0, -6, 6)
         reverb = bounded(values, "reverb", 0, 0, 1)
         echo = bounded(values, "echo", 0, 0, 1)
         volume = bounded(values, "volume", 0, -12, 6)
-        if not self.status()["ready"]:
+        if not inst.runtime.is_file() or not shutil.which("ffmpeg"):
             raise ValueError("Install the optional Kokoro runtime first; see Voice Studio setup documentation")
         if not self.gate.acquire(blocking=False):
             raise ValueError("Another voice is being generated; try again after it finishes")
@@ -127,13 +153,15 @@ class VoiceStudio:
                 folder = self.root / "clips" / clip_id
                 folder.mkdir(parents=True)
             raw = folder / "raw.wav"
-            env = dict(os.environ, HF_HOME=str(self.root / "models"), HF_HUB_OFFLINE="1")
+            env = dict(os.environ, HF_HOME=str(inst.root / "models"), HF_HUB_OFFLINE="1")
             self.set_preview_progress(job, 15, "Generating speech")
-            self.run([str(self.runtime), str(Path(__file__).with_name("voice_worker.py")),
-                      voice, str(speed), str(raw)], 300, input=text.encode("utf-8"), env=env)
+            self.run([str(inst.runtime), str(Path(__file__).with_name("voice_worker.py")),
+                      voice, str(speed), str(raw),engine], 900, input=text.encode("utf-8"), env=env)
             self.set_preview_progress(job, 65, "Applying audio effects")
             ratio = 2 ** (pitch / 12)
-            filters = [f"asetrate={24000*ratio:.5f}", "aresample=24000", f"atempo={1/ratio:.6f}"]
+            filters = ["aresample=24000",f"asetrate={24000*ratio:.5f}", "aresample=24000", f"atempo={1/ratio:.6f}"]
+            if engine == "chatterbox":
+                filters.append(f"atempo={speed:.6f}")
             if reverb:
                 filters.append(f"aecho=0.8:0.9:35|70|110:{.2*reverb:.3f}|{.12*reverb:.3f}|{.07*reverb:.3f}")
             if echo:
@@ -150,7 +178,7 @@ class VoiceStudio:
                 self.set_preview_progress(job, 95, "Sending preview to browser")
                 return audio
             raw.unlink()
-            row = {"id": clip_id, "title": title, "text": text, "voice": voice,
+            row = {"id": clip_id, "title": title, "text": text, "voice": voice,"engine":engine,
                    "created": time.time(), "speed": speed, "pitch": pitch, "reverb": reverb,
                    "echo": echo, "volume": volume}
             (folder / "metadata.json").write_text(json.dumps(row), encoding="utf-8")

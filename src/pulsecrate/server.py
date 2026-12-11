@@ -95,6 +95,19 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/voice/status":
             return self.json_response(self.app.voice.status())
+        sample_match = re.fullmatch(r"/api/voice/sample/([a-z]+)/([a-z_]+)/([a-z]+)", parsed.path)
+        if sample_match:
+            try:
+                body = self.app.voice.sample(*sample_match.groups()).read_bytes()
+            except (ValueError,OSError) as exc:
+                return self.json_response({"error":str(exc)},404)
+            self.send_response(200)
+            self.send_header("Content-Type","audio/mpeg")
+            self.send_header("Content-Length",str(len(body)))
+            self.send_header("Cache-Control","no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if parsed.path == "/api/voice/library":
             return self.json_response(self.app.voice.library())
         voice_match = re.fullmatch(r"/api/voice/([a-f0-9]{32})/(wav|mp3)", parsed.path)
@@ -285,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(body)
                     return
                 if parsed.path == "/api/voice/install":
-                    return self.json_response(self.app.voice.installer.start(values.get("mode", "install")), 202)
+                    return self.json_response(self.app.voice.engine(values.get("engine","kokoro")).start(values.get("mode", "install")), 202)
                 if parsed.path == "/api/voice/generate":
                     return self.json_response(self.app.voice.generate(values), 201)
                 return self.json_response(self.app.voice.save(values), 201)

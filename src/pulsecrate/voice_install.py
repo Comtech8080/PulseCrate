@@ -7,6 +7,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+from .voice_catalog import CATALOG, SAMPLES
+from importlib.metadata import version
 
 PROBE = """from kokoro import KPipeline
 import numpy as np
@@ -32,7 +34,8 @@ def compatible_python(path):
 
 
 class EngineInstaller:
-    def __init__(self, root, runtime, gate):
+    def __init__(self, root, runtime, gate, engine='kokoro'):
+        self.engine = engine
         self.root, self.runtime, self.gate = root, runtime, gate
         self.lock = threading.Lock()
         self.state = {"stage":"idle","percent":0,"message":"Ready to install"}
@@ -47,7 +50,7 @@ class EngineInstaller:
             self.state = {"stage":stage,"percent":percent,"message":message}
 
     def start(self, mode):
-        if mode not in ("install","repair","reinstall"):
+        if mode not in ("install","repair","reinstall","samples"):
             raise ValueError("Invalid installation mode")
         if self.runtime != self.root / "venv/bin/python":
             raise ValueError("Custom voice runtime must be managed by your administrator")
@@ -62,6 +65,17 @@ class EngineInstaller:
         return self.status()
 
     def work(self, mode):
+        if mode == "samples":
+            try:
+                if not self.runtime.is_file():
+                    raise RuntimeError("Install the engine first")
+                self.build_samples(self.runtime)
+                self.set("complete",100,"Voice samples cached")
+            except Exception as exc:
+                self.set("failed",self.status()["percent"],str(exc))
+            finally:
+                self.gate.release()
+            return
         stage = self.root / "venv-next"
         active = self.root / "venv"
         backup = self.root / "venv-previous"
@@ -71,7 +85,7 @@ class EngineInstaller:
         try:
             with log.open("w", encoding="utf-8") as out:
                 def run(args, timeout, env=None):
-                    subprocess.run(args,check=True,timeout=timeout,stdout=out,stderr=subprocess.STDOUT,env=env)
+                    subprocess.run(args,check=True,timeout=timeout,stdout=out,stderr=subprocess.STDOUT,env=env,input=b"Welcome to PulseCrate. This is a voice test.")
                 if not shutil.which("espeak-ng") or not shutil.which("ffmpeg"):
                     raise RuntimeError("System dependencies missing. Reinstall the PulseCrate package.")
                 self.set("installing",10,"Creating isolated Python environment")
@@ -82,7 +96,7 @@ class EngineInstaller:
                            UV_PYTHON_INSTALL_DIR=str(self.root/"python"),UV_CACHE_DIR=str(self.root/"uv-cache"),
                            UV_PYTHON_BIN_DIR=str(self.root/"python-bin"))
                 env.pop("HF_HUB_OFFLINE",None)
-                python = next((p for p in (shutil.which("python3.12"),shutil.which("python3.11"),
+                python = next((p for p in (shutil.which("python3.11"),shutil.which("python3.12"),
                                            shutil.which("python3.10"),sys.executable) if compatible_python(p)),None)
                 if python:
                     run([python,"-m","venv",str(stage)],180,env)
@@ -94,8 +108,9 @@ class EngineInstaller:
                     uv_python = str(bootstrap/"bin/python")
                     run([uv_python,"-m","pip","install","--index-url","https://pypi.org/simple","uv==0.9.18"],300,env)
                     uv = str(bootstrap/"bin/uv")
-                    run([uv,"python","install","3.12","--no-bin"],900,env)
-                    run([uv,"venv","--managed-python","--python","3.12","--seed",str(stage)],300,env)
+                    target = "3.11" if self.engine == "chatterbox" else "3.12"
+                    run([uv,"python","install",target,"--no-bin"],900,env)
+                    run([uv,"venv","--managed-python","--python",target,"--seed",str(stage)],300,env)
                 py = str(stage / "bin/python")
                 if not compatible_python(py):
                     raise RuntimeError("Kokoro requires Python 3.10–3.12; compatible environment could not be created")
@@ -103,12 +118,19 @@ class EngineInstaller:
                 self.set("installing",25,"Installing CPU speech dependencies")
                 run([py,"-m","pip","install","--index-url","https://download.pytorch.org/whl/cpu","torch"],1800,env)
                 self.set("installing",45,"Installing Kokoro and audio libraries")
-                run([py,"-m","pip","install","kokoro==0.9.4","soundfile"],1800,env)
+                packages = ["kokoro==0.9.4","soundfile"] if self.engine == "kokoro" else ["chatterbox-tts==0.1.7","soundfile"]
+                run([py,"-m","pip","install","--extra-index-url","https://download.pytorch.org/whl/cpu",*packages],1800,env)
                 self.set("installing",70,"Downloading models and testing six voices")
-                run([py,"-c",PROBE,str(test)],1800,env)
+                if self.engine == "kokoro":
+                    run([py,"-c",PROBE,str(test)],1800,env)
+                else:
+                    run([py,str(Path(__file__).with_name("voice_worker.py")),"natural","1",str(test),"chatterbox"],1800,env)
                 self.set("installing",85,"Verifying offline speech and MP3 encoding")
                 env["HF_HUB_OFFLINE"]="1"
-                run([py,"-c",PROBE,str(test)],900,env)
+                if self.engine == "kokoro":
+                    run([py,"-c",PROBE,str(test)],900,env)
+                else:
+                    run([py,str(Path(__file__).with_name("voice_worker.py")),"natural","1",str(test),"chatterbox"],900,env)
                 run(["ffmpeg","-nostdin","-v","error","-y","-i",str(test),"-c:a","libmp3lame",str(self.root/"engine-test.mp3")],60)
                 self.set("installing",95,"Activating tested runtime")
                 shutil.rmtree(backup,ignore_errors=True)
@@ -123,7 +145,8 @@ class EngineInstaller:
                         backup.rename(active)
                     raise
                 shutil.rmtree(backup,ignore_errors=True)
-            self.set("complete",100,"All six voices passed offline generation and MP3 encoding")
+            self.build_samples(self.runtime)
+            self.set("complete",100,"Engine verified and voice samples cached")
         except Exception as exc:
             detail = ""
             try:
@@ -136,3 +159,21 @@ class EngineInstaller:
         finally:
             shutil.rmtree(stage,ignore_errors=True)
             self.gate.release()
+
+    def build_samples(self, python):
+        import tempfile
+        folder = self.root / "samples"
+        folder.mkdir(exist_ok=True)
+        env = dict(os.environ, HF_HOME=str(self.root/"models"), HF_HUB_OFFLINE="1")
+        jobs = [(voice, style, script) for voice in CATALOG[self.engine] for style, script in SAMPLES.items()]
+        for n, (voice, style, script) in enumerate(jobs):
+            self.set("installing",int(100*n/len(jobs)),f"Caching voice samples {n+1}/{len(jobs)}")
+            with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                raw = Path(tmp)/"sample.wav"
+                mp3 = Path(tmp)/"sample.mp3"
+                subprocess.run([str(python),str(Path(__file__).with_name("voice_worker.py")),voice,"1",str(raw),self.engine],input=script.encode(),env=env,check=True,timeout=900,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(raw),"-c:a","libmp3lame","-b:a","128k",str(mp3)],check=True,timeout=60)
+                mp3.replace(folder/(voice+"-"+style+".mp3"))
+        package = "kokoro" if self.engine == "kokoro" else "chatterbox-tts"
+        result = subprocess.check_output([str(python),"-c","from importlib.metadata import version; print(version("+repr(package)+"))"],timeout=15,text=True).strip()
+        (self.root/"engine-version").write_text(result,encoding="utf-8")
