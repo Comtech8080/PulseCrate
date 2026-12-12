@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 from .voice_install import EngineInstaller
-from .voice_catalog import CATALOG, SAMPLES, LABELS, CLOUD
+from .voice_catalog import CATALOG, SAMPLES, LABELS, CLOUD, NOTICES
 from .voice_cloud import configured, synthesize
 
 VOICES = {
@@ -45,7 +45,7 @@ class VoiceStudio:
         alt = self.root / "chatterbox"
         self.engines = {"kokoro":self.installer,"chatterbox":EngineInstaller(alt,alt/"venv/bin/python",self.gate,"chatterbox")}
 
-        for name in ("edge","piper","elevenlabs","azure","google"):
+        for name in ("edge","piper","elevenlabs","azure","google","turbo"):
             folder=self.root/name
             self.engines[name]=EngineInstaller(folder,folder/"venv/bin/python",self.gate,name)
 
@@ -67,7 +67,7 @@ class VoiceStudio:
         result = {}
         for name, inst in self.engines.items():
             version = inst.root/"engine-version"
-            result[name] = {"installed":configured(name) if name in CLOUD else inst.runtime.is_file(),"label":LABELS[name],"cloud":name in CLOUD,"online":name in CLOUD or name=="edge","version":version.read_text().strip() if version.is_file() else ("API" if name in CLOUD else "unknown"),"installation":inst.status(),"voices":CATALOG[name],"samples":{voice:[style for style in SAMPLES if (inst.root/"samples"/(voice+"-"+style+".mp3")).is_file()] for voice in CATALOG[name]}}
+            result[name] = {"installed":configured(name) if name in CLOUD else inst.runtime.is_file(),"label":LABELS[name],"notice":NOTICES[name],"cost":"potentially paid" if name in CLOUD else ("unofficial free access" if name=="edge" else "local, no usage fee"),"cloud":name in CLOUD,"online":name in CLOUD or name=="edge","version":version.read_text().strip() if version.is_file() else ("API" if name in CLOUD else "unknown"),"installation":inst.status(),"voices":CATALOG[name],"samples":{voice:[style for style in SAMPLES if (inst.root/"samples"/(voice+"-"+style+".mp3")).is_file()] for voice in CATALOG[name]}}
         return result
 
     def set_preview_progress(self, job, percent, message):
@@ -126,7 +126,7 @@ class VoiceStudio:
         if job is not None and (not isinstance(job,str) or not ID.fullmatch(job)):
             raise ValueError("Invalid preview job")
         if values.get("kind") == "voice":
-            values = {"engine":values.get("engine","kokoro"),"voice": values.get("voice", "af_heart"), "text": "Welcome to PulseCrate. Let's get this party started!"}
+            values = {"engine":values.get("engine","kokoro"),"allow_paid":values.get("allow_paid",False),"voice": values.get("voice", "af_heart"), "text": "Welcome to PulseCrate. Let's get this party started!"}
         return self.generate(values, preview=True, job=job)
 
     def generate(self, values, preview=False, job=None):
@@ -144,6 +144,8 @@ class VoiceStudio:
         reverb = bounded(values, "reverb", 0, 0, 1)
         echo = bounded(values, "echo", 0, 0, 1)
         volume = bounded(values, "volume", 0, -12, 6)
+        if engine in CLOUD and values.get("allow_paid") is not True:
+            raise ValueError("Paid-capable cloud generation requires explicit approval")
         if not (configured(engine) if engine in CLOUD else inst.runtime.is_file()) or not shutil.which("ffmpeg"):
             raise ValueError("Install or configure the selected voice engine first")
         if not self.gate.acquire(blocking=False):

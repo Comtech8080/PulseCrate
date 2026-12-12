@@ -13,3 +13,17 @@ CATALOG.update({
 })
 LABELS = {"kokoro":"Kokoro","chatterbox":"Chatterbox","edge":"Microsoft Edge (online)","piper":"Piper (local)","elevenlabs":"ElevenLabs (cloud)","azure":"Azure Speech (cloud)","google":"Google Cloud TTS"}
 CLOUD = {"elevenlabs","azure","google"}
+
+# Free access is not a commercial license.
+NOTICES = {
+ "kokoro":"Local, no per-character fee. Check model and voice licenses.",
+ "piper":"Local, no per-character fee. Each voice has its own model license; verify commercial rights.",
+ "chatterbox":"Local CPU synthesis; can be slow. Use only voice references you have permission to use.",
+ "edge":"Unofficial online client, no API key. Free access, availability and commercial usage rights are not guaranteed.",
+ "elevenlabs":"ElevenLabs' free plan is for noncommercial use only. Paid DJ events require a plan granting commercial rights. Usage may incur charges.",
+ "azure":"Account required; free quota depends on the plan. Usage may incur charges.",
+ "google":"Account required; free quota depends on the plan. Usage may incur charges.",
+ "turbo":"Local Chatterbox Turbo, CPU synthesis may be slow; verify model and voice rights.",
+}
+CATALOG["turbo"]={"natural":"Natural default speaker"}
+LABELS["turbo"]="Chatterbox Turbo (local CPU)"

@@ -41,6 +41,16 @@ class VoiceStudioTests(unittest.TestCase):
                 self.assertTrue(info["installed"])
                 self.assertNotIn("test-secret",str(info))
 
+    def test_free_provider_notices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            studio=VoiceStudio({"data_dir":tmp})
+            info=studio.engine_info()
+            self.assertIn("noncommercial",info["elevenlabs"]["notice"])
+            self.assertIn("turbo",info)
+            self.assertFalse(info["edge"]["cloud"])
+            with self.assertRaisesRegex(ValueError,"explicit approval"):
+                studio.generate({"engine":"elevenlabs","voice":"rachel","text":"hello"})
+
     def test_python_compatibility(self):
         self.assertFalse(compatible_python(None))
         with patch("pulsecrate.voice_install.subprocess.run", return_value=SimpleNamespace(returncode=1)):

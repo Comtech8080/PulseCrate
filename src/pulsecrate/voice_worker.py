@@ -17,6 +17,12 @@ def main():
         model=Path(os.environ["HF_HOME"])/("en_US-"+voice+"-medium.onnx")
         with wave.open(output,"wb") as wav:
             PiperVoice.load(str(model)).synthesize_wav(text,wav)
+    elif engine == "turbo":
+        import soundfile as sf
+        from chatterbox.tts_turbo import ChatterboxTurboTTS
+        model = ChatterboxTurboTTS.from_pretrained(device="cpu")
+        audio = model.generate(text)
+        sf.write(output,audio.detach().cpu().numpy().reshape(-1),model.sr)
     elif engine == "chatterbox":
         import soundfile as sf
         from chatterbox.tts import ChatterboxTTS

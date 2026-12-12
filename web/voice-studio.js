@@ -4,9 +4,14 @@
   const generate = el("voice-generate"), voices = el("voice-select");
   let ready = false, drive = false, busy = false, poll = null, engineData = {};
   const engineSelect=el("voice-engine-select"), manager=el("voice-manage-engine");
+  const filter=el("voice-engine-filter");
+  let favorites={};try{favorites=JSON.parse(localStorage.getItem("pulsecrate-voice-favorites")||"{}")||{};}catch(e){}
+  function fillEngines(){const previous=engineSelect.value||localStorage.getItem("pulsecrate-voice-engine");engineSelect.replaceChildren();for(const [id,e] of Object.entries(engineData)){if(!e.installed)continue;if(filter.value==="freeonline"&&(!e.online||e.cloud))continue;if(filter.value==="local"&&e.online)continue;if(filter.value==="all"&&e.cloud)continue;if(filter.value==="paid"&&!e.cloud)continue;const option=node("option",e.label+" · "+e.cost+" · "+e.version);option.value=id;engineSelect.append(option);}if(Array.from(engineSelect.options).some(o=>o.value===previous))engineSelect.value=previous;populateVoices();}
+  filter.value=localStorage.getItem("pulsecrate-engine-filter")||"all";filter.onchange=()=>{localStorage.setItem("pulsecrate-engine-filter",filter.value);clearPreview();fillEngines();};
+  el("voice-gender").onchange=renderSamples;el("voice-favorites-only").onchange=renderSamples;
   function selected(){return engineData[engineSelect.value];}
-  function populateVoices(){const old=voices.value;voices.replaceChildren();for(const [id,label] of Object.entries(selected()?.voices||{})){const o=node("option",label);o.value=id;voices.append(o);}if(Array.from(voices.options).some(o=>o.value===old))voices.value=old;ready=!!selected()?.installed&&!Object.values(engineData).some(e=>e.installation.stage==="installing");generate.disabled=!ready||busy;syncPreview();renderSamples();}
-  function renderSamples(){const list=el("voice-sample-list"), style=el("voice-sample-style").value, query=el("voice-sample-search").value.toLowerCase();list.replaceChildren();for(const [id,label] of Object.entries(selected()?.voices||{})){if(!label.toLowerCase().includes(query))continue;const row=node("div");row.className="voice-actions";const play=node("button","▶ "+label);play.type="button";play.disabled=!selected()?.samples?.[id]?.includes(style);play.onclick=()=>{voices.value=id;const player=el("voice-sample-player");player.hidden=false;player.src="/api/voice/sample/"+engineSelect.value+"/"+id+"/"+style;player.play().catch(()=>{});};row.append(play);if(play.disabled)row.append(node("small","Not cached"));list.append(row);}}
+  function populateVoices(){el("voice-selected-notice").textContent=selected()?.notice||"No installed or configured engine matches this filter.";const old=voices.value;voices.replaceChildren();for(const [id,label] of Object.entries(selected()?.voices||{})){const o=node("option",label);o.value=id;voices.append(o);}if(Array.from(voices.options).some(o=>o.value===old))voices.value=old;ready=!!selected()?.installed&&!Object.values(engineData).some(e=>e.installation.stage==="installing");generate.disabled=!ready||busy;syncPreview();renderSamples();}
+  function renderSamples(){const list=el("voice-sample-list"), style=el("voice-sample-style").value, query=el("voice-sample-search").value.toLowerCase();list.replaceChildren();for(const [id,label] of Object.entries(selected()?.voices||{})){if(!label.toLowerCase().includes(query))continue;const gender=el("voice-gender").value;if(gender&&!new RegExp("\\b"+gender+"\\b","i").test(label))continue;const key=engineSelect.value+":"+id;if(el("voice-favorites-only").checked&&!favorites[key])continue;const row=node("div");row.className="voice-actions";const play=node("button","▶ "+label);play.type="button";play.disabled=!selected()?.samples?.[id]?.includes(style);play.onclick=()=>{voices.value=id;const player=el("voice-sample-player");player.hidden=false;player.src="/api/voice/sample/"+engineSelect.value+"/"+id+"/"+style;player.play().catch(()=>{});};row.append(play);const star=node("button",favorites[key]?"★":"☆");star.type="button";star.setAttribute("aria-label","Toggle favourite "+label);star.onclick=()=>{favorites[key]=!favorites[key];localStorage.setItem("pulsecrate-voice-favorites",JSON.stringify(favorites));renderSamples();};row.append(star);if(play.disabled)row.append(node("small","Not cached"));list.append(row);}}
   engineSelect.onchange=()=>{localStorage.setItem("pulsecrate-voice-engine",engineSelect.value);clearPreview();populateVoices();};manager.onchange=()=>renderInstall({engines:engineData});el("voice-sample-style").onchange=renderSamples;el("voice-sample-search").oninput=renderSamples;
   const previewPlayer = el("voice-preview-player");
   const previewButtons = [el("voice-preview-sample"),el("voice-preview-announcement")];
@@ -26,7 +31,7 @@
     let finished=false, polling=false;
     const timer=setInterval(async()=>{if(finished||polling||token!==previewToken)return;polling=true;try{const info=await api("status");const p=info.preview_progress?.[job];if(!finished&&token===previewToken&&p)progress(p.percent,p.message+"…");}catch(e){}finally{polling=false;}},750);
     try{
-      const values={...Object.fromEntries(new FormData(form)),kind,preview_job:job};
+      const values={...Object.fromEntries(new FormData(form)),kind,preview_job:job,allow_paid:!!selected()?.cloud};
       const response=await fetch("/api/voice/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(values)});
       if(!response.ok){const data=await response.json();throw Error(data.error||"Preview failed");}
       const blob=await response.blob();if(token!==previewToken||!modal.open)return;
@@ -61,7 +66,7 @@
   async function refresh() {
     const info = await api("status");
     renderInstall(info);
-    drive = info.drive; const previous=engineSelect.value||localStorage.getItem("pulsecrate-voice-engine");engineSelect.replaceChildren();for(const [id,e] of Object.entries(engineData)){if(!e.installed)continue;const option=node("option",e.label+" "+e.version);option.value=id;engineSelect.append(option);}if(Array.from(engineSelect.options).some(o=>o.value===previous))engineSelect.value=previous;populateVoices();
+    drive = info.drive; fillEngines();
     status.textContent = ready ? (drive ? "Local voice engine ready · DJ drive connected" : "Local voice engine ready · No DJ drive selected") :
       "Local AI runtime not installed or installing. Use the AI Voice Engine controls above.";
     await library();
@@ -72,7 +77,7 @@
     const running=!!active;
     ready=!!selected()?.installed&&!running;generate.disabled=!ready||busy;syncPreview();
     el("voice-install").disabled = running || busy || !!managed?.installed || !!managed?.cloud;
-    el("voice-provider-notice").textContent=managed?.cloud?"Configure provider credentials on the server first. Preview, generation and sample caching may consume paid quota.":managed?.online?"Online service: text is sent to the provider. Availability and usage rights are not guaranteed.":"Local CPU engine; offline after installation.";
+    el("voice-provider-notice").textContent=managed?.notice||"";
     el("voice-repair").disabled = running || busy || !!managed?.cloud;
     el("voice-reinstall").disabled = running || busy || !managed?.installed || !!managed?.cloud;
     el("voice-cache").disabled=running||busy||!managed?.installed;
@@ -148,9 +153,9 @@
   form.addEventListener("submit", async e => {
     e.preventDefault(); if (busy || !ready) return;
     if(selected()?.cloud&&!confirm("Generate audio using your cloud account? This may incur charges."))return;
-    busy = true; generate.disabled = true; syncPreview(); status.textContent = "Generating local audio…";
+    busy = true; generate.disabled = true; syncPreview(); status.textContent = "Generating audio…";
     try {
-      await api("generate",Object.fromEntries(new FormData(form)));
+      await api("generate",{...Object.fromEntries(new FormData(form)),allow_paid:!!selected()?.cloud});
       await library(); status.textContent = "Audio generated and saved in your Voice Studio library.";
     } catch(e) {status.textContent=e.message;}
     finally {busy=false; generate.disabled=!ready; syncPreview();}

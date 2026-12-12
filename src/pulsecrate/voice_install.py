@@ -113,7 +113,7 @@ class EngineInstaller:
                     uv_python = str(bootstrap/"bin/python")
                     run([uv_python,"-m","pip","install","--index-url","https://pypi.org/simple","uv==0.9.18"],300,env)
                     uv = str(bootstrap/"bin/uv")
-                    target = "3.11" if self.engine == "chatterbox" else "3.12"
+                    target = "3.11" if self.engine in ("chatterbox","turbo") else "3.12"
                     run([uv,"python","install",target,"--no-bin"],900,env)
                     run([uv,"venv","--managed-python","--python",target,"--seed",str(stage)],300,env)
                 py = str(stage / "bin/python")
@@ -121,10 +121,10 @@ class EngineInstaller:
                     raise RuntimeError("Kokoro requires Python 3.10–3.12; compatible environment could not be created")
                 run([py,"--version"],15,env)
                 self.set("installing",25,"Installing CPU speech dependencies")
-                if self.engine in ("kokoro","chatterbox"):
+                if self.engine in ("kokoro","chatterbox","turbo"):
                     run([py,"-m","pip","install","--index-url","https://download.pytorch.org/whl/cpu","torch"],1800,env)
                 self.set("installing",45,"Installing Kokoro and audio libraries")
-                packages = {"kokoro":["kokoro==0.9.4","soundfile"],"chatterbox":["chatterbox-tts==0.1.7","soundfile"],"edge":["edge-tts"],"piper":["piper-tts==1.3.0"]}[self.engine]
+                packages = {"kokoro":["kokoro==0.9.4","soundfile"],"chatterbox":["chatterbox-tts==0.1.7","soundfile"],"turbo":["chatterbox-tts","soundfile"],"edge":["edge-tts"],"piper":["piper-tts==1.3.0"]}[self.engine]
                 run([py,"-m","pip","install","--extra-index-url","https://download.pytorch.org/whl/cpu",*packages],1800,env)
                 self.set("installing",70,"Preparing and testing voices")
                 if self.engine == "piper":
@@ -135,7 +135,7 @@ class EngineInstaller:
                     run([py,"-c",PROBE,str(test)],1800,env)
                 else:
                     run([py,str(Path(__file__).with_name("voice_worker.py")),next(iter(CATALOG[self.engine])),"1",str(test),self.engine],1800,env)
-                self.set("installing",85,"Verifying offline speech and MP3 encoding")
+                self.set("installing",85,"Verifying speech and MP3 encoding" if self.engine=="edge" else "Verifying offline speech and MP3 encoding")
                 env["HF_HUB_OFFLINE"]="1"
                 if self.engine == "kokoro":
                     run([py,"-c",PROBE,str(test)],900,env)
@@ -189,6 +189,6 @@ class EngineInstaller:
                 mp3.replace(folder/(voice+"-"+style+".mp3"))
         if self.engine in CLOUD:
             return
-        package = {"kokoro":"kokoro","chatterbox":"chatterbox-tts","edge":"edge-tts","piper":"piper-tts"}[self.engine]
+        package = {"kokoro":"kokoro","chatterbox":"chatterbox-tts","turbo":"chatterbox-tts","edge":"edge-tts","piper":"piper-tts"}[self.engine]
         result = subprocess.check_output([str(python),"-c","from importlib.metadata import version; print(version("+repr(package)+"))"],timeout=15,text=True).strip()
         (self.root/"engine-version").write_text(result,encoding="utf-8")
