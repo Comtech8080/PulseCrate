@@ -2152,6 +2152,7 @@ class LibraryService:
             settings = self.get_settings()
             if (
                 values["approved"] and not submitted_genres
+                and not values.get("genres_manually_edited")
                 and settings["genre_mode"] == "apply_after_approval"
                 and not track.get("metadata_conflict")
             ):
