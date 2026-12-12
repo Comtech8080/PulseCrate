@@ -16,6 +16,7 @@
   async function preview(kind){
     if(!ready||busy)return;
     if(kind==="announcement"&&!form.elements.text.reportValidity())return;
+    if(selected()?.cloud&&!confirm("Generate preview using your cloud account? This may incur charges."))return;
     clearPreview();const token=previewToken;busy=true;generate.disabled=true;syncPreview();controls.forEach(k=>el(k).disabled=true);
     const message=el("voice-preview-status");message.textContent="Preparing preview…";
     const job=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -60,7 +61,7 @@
   async function refresh() {
     const info = await api("status");
     renderInstall(info);
-    drive = info.drive; const previous=engineSelect.value||localStorage.getItem("pulsecrate-voice-engine");engineSelect.replaceChildren();for(const [id,e] of Object.entries(engineData)){if(!e.installed)continue;const option=node("option",(id==="kokoro"?"Kokoro":"Chatterbox")+" "+e.version);option.value=id;engineSelect.append(option);}if(Array.from(engineSelect.options).some(o=>o.value===previous))engineSelect.value=previous;populateVoices();
+    drive = info.drive; const previous=engineSelect.value||localStorage.getItem("pulsecrate-voice-engine");engineSelect.replaceChildren();for(const [id,e] of Object.entries(engineData)){if(!e.installed)continue;const option=node("option",e.label+" "+e.version);option.value=id;engineSelect.append(option);}if(Array.from(engineSelect.options).some(o=>o.value===previous))engineSelect.value=previous;populateVoices();
     status.textContent = ready ? (drive ? "Local voice engine ready · DJ drive connected" : "Local voice engine ready · No DJ drive selected") :
       "Local AI runtime not installed or installing. Use the AI Voice Engine controls above.";
     await library();
@@ -70,9 +71,10 @@
     const managed=engineData[manager.value];const active=Object.values(engineData).find(e=>e.installation.stage==="installing");const job=(active||managed)?.installation||{stage:"idle",percent:0,message:""};
     const running=!!active;
     ready=!!selected()?.installed&&!running;generate.disabled=!ready||busy;syncPreview();
-    el("voice-install").disabled = running || busy || !!managed?.installed;
-    el("voice-repair").disabled = running || busy;
-    el("voice-reinstall").disabled = running || busy || !managed?.installed;
+    el("voice-install").disabled = running || busy || !!managed?.installed || !!managed?.cloud;
+    el("voice-provider-notice").textContent=managed?.cloud?"Configure provider credentials on the server first. Preview, generation and sample caching may consume paid quota.":managed?.online?"Online service: text is sent to the provider. Availability and usage rights are not guaranteed.":"Local CPU engine; offline after installation.";
+    el("voice-repair").disabled = running || busy || !!managed?.cloud;
+    el("voice-reinstall").disabled = running || busy || !managed?.installed || !!managed?.cloud;
     el("voice-cache").disabled=running||busy||!managed?.installed;
     el("voice-install-progress").value = job.percent;
     el("voice-install-percent").textContent = job.percent + "%";
@@ -85,6 +87,7 @@
     },3000);
   }
   controls.forEach((id,i) => el(id).addEventListener("click", async () => {
+    if (i===3 && engineData[manager.value]?.cloud && !confirm("Generate cached samples using your cloud account? This may consume paid quota.")) return;
     if (i===2 && !confirm("Reinstall the AI engine? Your saved audio is preserved.")) return;
     controls.forEach(k=>el(k).disabled=true);
     try {await api("install",{mode:["install","repair","reinstall","samples"][i],engine:manager.value}); await refresh();}
@@ -144,6 +147,7 @@
   });
   form.addEventListener("submit", async e => {
     e.preventDefault(); if (busy || !ready) return;
+    if(selected()?.cloud&&!confirm("Generate audio using your cloud account? This may incur charges."))return;
     busy = true; generate.disabled = true; syncPreview(); status.textContent = "Generating local audio…";
     try {
       await api("generate",Object.fromEntries(new FormData(form)));

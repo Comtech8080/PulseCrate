@@ -1,0 +1,5 @@
+# Additional voice providers
+
+Edge and Piper are optional installations from Voice Engine Manager. Edge is an online unofficial client; access may change. Piper downloads two local voice models. Check each voice model's license before using it commercially.
+
+Official cloud APIs require credentials supplied as server environment variables, not through the unauthenticated web UI. Set a protected systemd EnvironmentFile for pulsecrate.service using PULSECRATE_ELEVENLABS_KEY, PULSECRATE_AZURE_KEY plus PULSECRATE_AZURE_REGION, or PULSECRATE_GOOGLE_TTS_KEY (restricted to the TTS API). Restart the service. Configured providers appear in the selector. Do not share these credentials. Cloud sample generation, preview and generation may be billed; cached playback is local. ElevenLabs free plan is noncommercial. Confirm provider and voice rights before commercial DJ use. Provider catalog is a small fixed selection, not automatic account voice discovery. Hugging Face Spaces and XTTS are not integrated because demos have individual API contracts and usage/license restrictions.

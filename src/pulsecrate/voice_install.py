@@ -7,7 +7,8 @@ import sys
 import threading
 import time
 from pathlib import Path
-from .voice_catalog import CATALOG, SAMPLES
+from .voice_catalog import CATALOG, SAMPLES, CLOUD
+from .voice_cloud import configured, synthesize
 from importlib.metadata import version
 
 PROBE = """from kokoro import KPipeline
@@ -67,7 +68,7 @@ class EngineInstaller:
     def work(self, mode):
         if mode == "samples":
             try:
-                if not self.runtime.is_file():
+                if not (configured(self.engine) if self.engine in CLOUD else self.runtime.is_file()):
                     raise RuntimeError("Install the engine first")
                 self.build_samples(self.runtime)
                 self.set("complete",100,"Voice samples cached")
@@ -75,6 +76,10 @@ class EngineInstaller:
                 self.set("failed",self.status()["percent"],str(exc))
             finally:
                 self.gate.release()
+            return
+        if self.engine in CLOUD:
+            self.set("failed",0,"Cloud engines require server credentials; no local install needed")
+            self.gate.release()
             return
         stage = self.root / "venv-next"
         active = self.root / "venv"
@@ -116,21 +121,26 @@ class EngineInstaller:
                     raise RuntimeError("Kokoro requires Python 3.10–3.12; compatible environment could not be created")
                 run([py,"--version"],15,env)
                 self.set("installing",25,"Installing CPU speech dependencies")
-                run([py,"-m","pip","install","--index-url","https://download.pytorch.org/whl/cpu","torch"],1800,env)
+                if self.engine in ("kokoro","chatterbox"):
+                    run([py,"-m","pip","install","--index-url","https://download.pytorch.org/whl/cpu","torch"],1800,env)
                 self.set("installing",45,"Installing Kokoro and audio libraries")
-                packages = ["kokoro==0.9.4","soundfile"] if self.engine == "kokoro" else ["chatterbox-tts==0.1.7","soundfile"]
+                packages = {"kokoro":["kokoro==0.9.4","soundfile"],"chatterbox":["chatterbox-tts==0.1.7","soundfile"],"edge":["edge-tts"],"piper":["piper-tts==1.3.0"]}[self.engine]
                 run([py,"-m","pip","install","--extra-index-url","https://download.pytorch.org/whl/cpu",*packages],1800,env)
-                self.set("installing",70,"Downloading models and testing six voices")
+                self.set("installing",70,"Preparing and testing voices")
+                if self.engine == "piper":
+                    models=self.root/"models"
+                    models.mkdir(exist_ok=True)
+                    run([py,"-m","piper.download_voices","--data-dir",str(models),"en_US-lessac-medium","en_US-ryan-medium"],900,env)
                 if self.engine == "kokoro":
                     run([py,"-c",PROBE,str(test)],1800,env)
                 else:
-                    run([py,str(Path(__file__).with_name("voice_worker.py")),"natural","1",str(test),"chatterbox"],1800,env)
+                    run([py,str(Path(__file__).with_name("voice_worker.py")),next(iter(CATALOG[self.engine])),"1",str(test),self.engine],1800,env)
                 self.set("installing",85,"Verifying offline speech and MP3 encoding")
                 env["HF_HUB_OFFLINE"]="1"
                 if self.engine == "kokoro":
                     run([py,"-c",PROBE,str(test)],900,env)
                 else:
-                    run([py,str(Path(__file__).with_name("voice_worker.py")),"natural","1",str(test),"chatterbox"],900,env)
+                    run([py,str(Path(__file__).with_name("voice_worker.py")),next(iter(CATALOG[self.engine])),"1",str(test),self.engine],900,env)
                 run(["ffmpeg","-nostdin","-v","error","-y","-i",str(test),"-c:a","libmp3lame",str(self.root/"engine-test.mp3")],60)
                 self.set("installing",95,"Activating tested runtime")
                 shutil.rmtree(backup,ignore_errors=True)
@@ -171,9 +181,14 @@ class EngineInstaller:
             with tempfile.TemporaryDirectory(dir=self.root) as tmp:
                 raw = Path(tmp)/"sample.wav"
                 mp3 = Path(tmp)/"sample.mp3"
-                subprocess.run([str(python),str(Path(__file__).with_name("voice_worker.py")),voice,"1",str(raw),self.engine],input=script.encode(),env=env,check=True,timeout=900,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                if self.engine in CLOUD:
+                    synthesize(self.engine,voice,script,raw)
+                else:
+                    subprocess.run([str(python),str(Path(__file__).with_name("voice_worker.py")),voice,"1",str(raw),self.engine],input=script.encode(),env=env,check=True,timeout=900,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                 subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(raw),"-c:a","libmp3lame","-b:a","128k",str(mp3)],check=True,timeout=60)
                 mp3.replace(folder/(voice+"-"+style+".mp3"))
-        package = "kokoro" if self.engine == "kokoro" else "chatterbox-tts"
+        if self.engine in CLOUD:
+            return
+        package = {"kokoro":"kokoro","chatterbox":"chatterbox-tts","edge":"edge-tts","piper":"piper-tts"}[self.engine]
         result = subprocess.check_output([str(python),"-c","from importlib.metadata import version; print(version("+repr(package)+"))"],timeout=15,text=True).strip()
         (self.root/"engine-version").write_text(result,encoding="utf-8")

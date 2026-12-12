@@ -12,7 +12,8 @@ import time
 import uuid
 from pathlib import Path
 from .voice_install import EngineInstaller
-from .voice_catalog import CATALOG, SAMPLES
+from .voice_catalog import CATALOG, SAMPLES, LABELS, CLOUD
+from .voice_cloud import configured, synthesize
 
 VOICES = {
     "af_heart": "Heart (female)", "af_bella": "Bella (female)",
@@ -44,6 +45,10 @@ class VoiceStudio:
         alt = self.root / "chatterbox"
         self.engines = {"kokoro":self.installer,"chatterbox":EngineInstaller(alt,alt/"venv/bin/python",self.gate,"chatterbox")}
 
+        for name in ("edge","piper","elevenlabs","azure","google"):
+            folder=self.root/name
+            self.engines[name]=EngineInstaller(folder,folder/"venv/bin/python",self.gate,name)
+
     def engine(self, name):
         if not isinstance(name,str) or name not in self.engines:
             raise ValueError("Unsupported voice engine")
@@ -62,7 +67,7 @@ class VoiceStudio:
         result = {}
         for name, inst in self.engines.items():
             version = inst.root/"engine-version"
-            result[name] = {"installed":inst.runtime.is_file(),"version":version.read_text().strip() if version.is_file() else ("0.9.4" if name=="kokoro" else "0.1.7"),"installation":inst.status(),"voices":CATALOG[name],"samples":{voice:[style for style in SAMPLES if (inst.root/"samples"/(voice+"-"+style+".mp3")).is_file()] for voice in CATALOG[name]}}
+            result[name] = {"installed":configured(name) if name in CLOUD else inst.runtime.is_file(),"label":LABELS[name],"cloud":name in CLOUD,"online":name in CLOUD or name=="edge","version":version.read_text().strip() if version.is_file() else ("API" if name in CLOUD else "unknown"),"installation":inst.status(),"voices":CATALOG[name],"samples":{voice:[style for style in SAMPLES if (inst.root/"samples"/(voice+"-"+style+".mp3")).is_file()] for voice in CATALOG[name]}}
         return result
 
     def set_preview_progress(self, job, percent, message):
@@ -139,8 +144,8 @@ class VoiceStudio:
         reverb = bounded(values, "reverb", 0, 0, 1)
         echo = bounded(values, "echo", 0, 0, 1)
         volume = bounded(values, "volume", 0, -12, 6)
-        if not inst.runtime.is_file() or not shutil.which("ffmpeg"):
-            raise ValueError("Install the optional Kokoro runtime first; see Voice Studio setup documentation")
+        if not (configured(engine) if engine in CLOUD else inst.runtime.is_file()) or not shutil.which("ffmpeg"):
+            raise ValueError("Install or configure the selected voice engine first")
         if not self.gate.acquire(blocking=False):
             raise ValueError("Another voice is being generated; try again after it finishes")
         folder = None
@@ -155,12 +160,15 @@ class VoiceStudio:
             raw = folder / "raw.wav"
             env = dict(os.environ, HF_HOME=str(inst.root / "models"), HF_HUB_OFFLINE="1")
             self.set_preview_progress(job, 15, "Generating speech")
-            self.run([str(inst.runtime), str(Path(__file__).with_name("voice_worker.py")),
-                      voice, str(speed), str(raw),engine], 900, input=text.encode("utf-8"), env=env)
+            if engine in CLOUD:
+                synthesize(engine,voice,text,raw)
+            else:
+                self.run([str(inst.runtime), str(Path(__file__).with_name("voice_worker.py")),
+                          voice, str(speed), str(raw),engine], 900, input=text.encode("utf-8"), env=env)
             self.set_preview_progress(job, 65, "Applying audio effects")
             ratio = 2 ** (pitch / 12)
             filters = ["aresample=24000",f"asetrate={24000*ratio:.5f}", "aresample=24000", f"atempo={1/ratio:.6f}"]
-            if engine == "chatterbox":
+            if engine != "kokoro":
                 filters.append(f"atempo={speed:.6f}")
             if reverb:
                 filters.append(f"aecho=0.8:0.9:35|70|110:{.2*reverb:.3f}|{.12*reverb:.3f}|{.07*reverb:.3f}")

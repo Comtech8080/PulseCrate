@@ -32,6 +32,15 @@ class VoiceStudioTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 studio.sample("kokoro","../bad","drop")
 
+    def test_provider_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            studio=VoiceStudio({"data_dir":tmp})
+            self.assertTrue({"edge","piper","elevenlabs","azure","google"}.issubset(studio.engine_info()))
+            with patch.dict("os.environ",{"PULSECRATE_ELEVENLABS_KEY":"test-secret"}):
+                info=studio.engine_info()["elevenlabs"]
+                self.assertTrue(info["installed"])
+                self.assertNotIn("test-secret",str(info))
+
     def test_python_compatibility(self):
         self.assertFalse(compatible_python(None))
         with patch("pulsecrate.voice_install.subprocess.run", return_value=SimpleNamespace(returncode=1)):
