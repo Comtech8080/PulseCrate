@@ -35,6 +35,18 @@ def date_value(value):
         except ValueError: pass
     return ""
 
+# Xtendamix's existing download codes encode the original resolution.
+QUALITY_CODES={**dict.fromkeys("abcdx","SD"),**dict.fromkeys("efghy","720p"),**dict.fromkeys("ijklz","1080p")}
+
+def normalize_quality(value):
+    value=str(value or "").strip()
+    if re.search(r"\b(?:2160p?|4k|uhd)\b",value,re.I): return "2160p"
+    if re.search(r"\b1080(?:p|i)?\b",value,re.I): return "1080p"
+    if re.search(r"\b720p?\b",value,re.I): return "720p"
+    if re.search(r"\b480p?\b",value,re.I): return "480p"
+    if re.search(r"\bsd\b",value,re.I): return "SD"
+    return value
+
 def parse_page(page,url,versions):
     parser=HistoryParser();parser.feed(page)
     rows=[];headers=[];pages=set()
@@ -60,7 +72,7 @@ def parse_page(page,url,versions):
                 title=link["title"]
             if not title: continue
             date=fields.get("date","") or next((x for x in texts if date_value(x)),"")
-            rows.append({"video_id":match.group(1).lower(),"title":title,"artist":artist,"version":code or fields.get("version",""),"quality":fields.get("quality",""),"original_download_date":date,"date_sort":date_value(date),"url":"https://xtendamix.com/videos/ID/"+match.group(1).lower(),"source_page":url})
+            rows.append({"video_id":match.group(1).lower(),"title":title,"artist":artist,"version":code or fields.get("version",""),"quality":QUALITY_CODES.get(ver) or normalize_quality(fields.get("quality","")),"original_download_date":date,"date_sort":date_value(date),"url":"https://xtendamix.com/videos/ID/"+match.group(1).lower(),"source_page":url})
     for link in parser.links:
         target=urljoin(url,link["href"]); p=urlsplit(target)
         if p.scheme=="https" and p.hostname=="xtendamix.com" and (p.path=="/download" or re.fullmatch(r"/download/page/\d+/?",p.path)) and (p.query or p.path!="/download"):
