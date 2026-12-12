@@ -57,6 +57,19 @@ def normalize_quality(value):
     if re.search(r"\bsd\b",value,re.I): return "SD"
     return value
 
+def history_download_url(row):
+    video_id=str(row.get("video_id") or "").lower()
+    if not re.fullmatch(r"[a-f0-9]{24}",video_id): return ""
+    code=str(row.get("download_code") or "").lower()
+    if code not in QUALITY_CODES:
+        quality=normalize_quality(row.get("quality") or row.get("version"))
+        version=str(row.get("version") or "").upper()
+        if version not in ("CS","CE","DS","DE","RS"):
+            text=version.lower()
+            version="RS" if "remix" in text else ("D" if "dirty" in text else "C")+("E" if "extended" in text else "S") if ("clean" in text or "dirty" in text) and ("extended" in text or "single" in text) else ""
+        code=next((c for c,q in QUALITY_CODES.items() if q==quality and c in {"CS":"aei","DS":"bfj","CE":"cgk","DE":"dhl","RS":"xyz"}.get(version,"")),"")
+    return f"https://xtendamix.com/videos/ID/{video_id}/download?ver={code}" if code else ""
+
 def parse_page(page,url,versions):
     parser=HistoryParser();parser.feed(page)
     rows=[];headers=[];pages=set()
@@ -70,7 +83,9 @@ def parse_page(page,url,versions):
             label=(c["label"]+" "+(headers[idx] if idx<len(headers) else "")).lower()
             for key,pattern in (("artist","artist"),("title","title|track|song"),("date","date|downloaded"),("version","version|edit"),("quality","quality|resolution")):
                 if re.search(pattern,label) and c["text"]: fields[key]=c["text"]
-        for link in row["links"]:
+        # Prefer the actual re-download link over title/detail anchors.
+        direct=[link for link in row["links"] if re.search(r"/videos/ID/[a-f0-9]{24}/download\?",link["href"],re.I)]
+        for link in direct or row["links"]:
             target=urljoin(url,link["href"]); p=urlsplit(target)
             if p.scheme!="https" or p.hostname!="xtendamix.com": continue
             match=re.search(r"/videos/ID/([a-f0-9]{24})(?:/|$)",p.path,re.I)
@@ -82,11 +97,12 @@ def parse_page(page,url,versions):
                 title=link["title"]
             if not title: continue
             date=fields.get("date","") or next((x for x in texts if date_value(x)),"")
-            rows.append({"video_id":match.group(1).lower(),"title":title,"artist":artist,"version":code or fields.get("version",""),"quality":QUALITY_CODES.get(ver) or normalize_quality(fields.get("quality","")),"original_download_date":date,"date_sort":date_value(date),"url":"https://xtendamix.com/videos/ID/"+match.group(1).lower(),"source_page":url})
+            rows.append({"video_id":match.group(1).lower(),"title":title,"artist":artist,"version":code or fields.get("version",""),"quality":QUALITY_CODES.get(ver) or normalize_quality(fields.get("quality") or fields.get("version","")),"download_code":ver if ver in QUALITY_CODES else "","original_download_date":date,"date_sort":date_value(date),"url":"https://xtendamix.com/videos/ID/"+match.group(1).lower(),"source_page":url})
     for link in parser.links:
         target=urljoin(url,link["href"]); p=urlsplit(target)
         if p.scheme=="https" and p.hostname=="xtendamix.com" and (p.path=="/download" or re.fullmatch(r"/download/page/\d+/?",p.path)) and (p.query or p.path!="/download"):
             pages.add(target.split("#")[0])
+    for row in rows: row["download_url"]=history_download_url(row)
     return rows,pages
 
 def norm(value):

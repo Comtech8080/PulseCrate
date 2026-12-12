@@ -1,5 +1,5 @@
 import unittest
-from pulsecrate.xtendamix_history import parse_page,match_status,BASE,date_value
+from pulsecrate.xtendamix_history import parse_page,match_status,BASE,date_value,history_download_url
 class HistoryTest(unittest.TestCase):
     def test_parse(self):
         page='<table><tr><th>Artist</th><th>Title</th><th>Downloaded date</th></tr><tr><td>Artist</td><td><a href="/videos/ID/abcdefabcdefabcdefabcdef/download?ver=k">Song</a></td><td>2022-06-15</td></tr></table><a href="/download/page/2">Next</a>'
@@ -19,3 +19,11 @@ class HistoryTest(unittest.TestCase):
         values=["Jul 09, '20", "May 31, '21", "Mar 24, '20", "Jul 27, '21", "Aug 07, '21", "Oct 06, '22", "Oct 01, '19"]
         self.assertEqual(sorted(values,key=date_value,reverse=True),[values[i] for i in (5,4,3,1,0,2,6)])
         self.assertEqual(date_value("Jul 09, ’20"),"2020-07-09")
+
+    def test_direct_download_url(self):
+        row={"video_id":"abcdefabcdefabcdefabcdef","version":"(Clean) (Extended) (1080)","quality":""}
+        self.assertEqual(history_download_url(row),"https://xtendamix.com/videos/ID/abcdefabcdefabcdefabcdef/download?ver=k")
+        row["version"]="CE"
+        self.assertEqual(history_download_url(row),"")
+        row["quality"]="720p"
+        self.assertTrue(history_download_url(row).endswith("ver=g"))

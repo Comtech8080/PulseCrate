@@ -341,7 +341,7 @@ class LibraryService:
         return page
 
     def xtendamix_history(self, refresh=False, full=False):
-        from .xtendamix_history import BASE, parse_page, match_status, date_value, library_index
+        from .xtendamix_history import BASE, parse_page, match_status, date_value, library_index, history_download_url
         # Keep the history on the server, independently of removable library drives.
         path = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix-history.sqlite3"
         account = str(self.get_settings().get("xtendamix_email") or "").strip().lower()
@@ -398,6 +398,7 @@ class LibraryService:
             raw=row.get("original_download_date") or ""
             if raw not in dates:dates[raw]=date_value(raw)
             row["date_sort"]=dates[raw] or row.get("date_sort","")
+            row["download_url"]=history_download_url(row)
             row["status"]=match_status(row,tracks)
         rows.sort(key=lambda row: row.get("date_sort") or "", reverse=True)
         if refresh:
