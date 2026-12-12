@@ -126,6 +126,11 @@ class EngineInstaller:
                 self.set("installing",45,"Installing Kokoro and audio libraries")
                 packages = {"kokoro":["kokoro==0.9.4","soundfile"],"chatterbox":["chatterbox-tts==0.1.7","soundfile"],"turbo":["chatterbox-tts","soundfile"],"edge":["edge-tts"],"piper":["piper-tts==1.3.0"]}[self.engine]
                 run([py,"-m","pip","install","--extra-index-url","https://download.pytorch.org/whl/cpu",*packages],1800,env)
+                if self.engine in ("chatterbox","turbo"):
+                    self.set("installing",60,"Checking Perth watermarking compatibility")
+                    run([py,"-m","pip","install","setuptools==80.9.0"],300,env)
+                    run([py,"-c","import pkg_resources; import perth; assert callable(perth.PerthImplicitWatermarker), 'Perth watermarking import failed'; perth.PerthImplicitWatermarker()"],180,env)
+                    run([py,"-m","pip","check"],120,env)
                 self.set("installing",70,"Preparing and testing voices")
                 if self.engine == "piper":
                     models=self.root/"models"
@@ -161,7 +166,7 @@ class EngineInstaller:
             detail = ""
             try:
                 with log.open("rb") as f:
-                    f.seek(max(0,log.stat().st_size-1600))
+                    f.seek(max(0,log.stat().st_size-12000))
                     detail = f.read().decode(errors="replace")
             except OSError:
                 pass
