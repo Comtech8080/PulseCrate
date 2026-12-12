@@ -63,3 +63,8 @@ body.file-drag-active::after{content:"Drop files to add them to the upload queue
 .review .genre-predictive button{flex:1;min-width:0;width:auto!important;margin:0!important;padding:7px 5px!important;border:0;border-radius:0;background:transparent;color:#e7e1ff;font-size:12px;font-weight:600;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .review .genre-predictive button+button{border-left:1px solid #42485d}
 .review .genre-predictive button:hover,.review .genre-predictive button:focus-visible{background:#403368;color:#fff}
+
+/* Online genre suggestions already assigned to the current track. */
+#suggested-genres .suggested-tag.genre-applied{background:#123b2a!important;border-color:#39b978!important;color:#d4ffe6!important}
+#suggested-genres .suggested-tag.genre-applied small{color:#a0dfba}
+#suggested-genres .suggested-tag.genre-applied b::before{content:"✓ ";color:#65e6a0}
