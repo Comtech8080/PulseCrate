@@ -183,7 +183,7 @@ def inspect_media(path):
     streams = info.get("streams", [])
     media_type = "video" if path.suffix.lower() in VIDEO_EXTENSIONS or any(s.get("codec_type") == "video" for s in streams) else "audio"
     raw_genre = tags.get("genre", "")
-    genres = [x.strip() for x in re.split(r"[;/|]", raw_genre) if x.strip()]
+    genres = [x.strip() for x in re.split(r"[,;/|]", raw_genre) if x.strip()]
     raw_year = tags.get("date") or tags.get("year") or ""
     match = re.search(r"(19|20)\d{2}", raw_year)
     raw_bpm = tags.get("bpm") or tags.get("tbpm") or ""
@@ -243,8 +243,13 @@ def write_audio_tags(path, values):
             # ID3's TBPM frame accepts an integer. Keep the precise analyzed
             # value in PulseCrate, but write a rounded integer to the file tag.
             media[target] = [tag_value(source, value)]
-    genres = values.get("genres") or []
-    if genres:
-        media["genre"] = genres
+    # Store one comma-separated genre value for DJ software compatibility.
+    # An explicitly empty list clears the existing tag; unrelated edits leave it alone.
+    if "genres" in values:
+        genres = [str(g).strip() for g in (values["genres"] or []) if str(g).strip()]
+        if genres:
+            media["genre"] = [", ".join(genres)]
+        elif "genre" in media:
+            del media["genre"]
     media.save()
     return True
