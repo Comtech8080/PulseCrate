@@ -29,10 +29,18 @@ class HistoryParser(HTMLParser):
             self.rows.append(self.row);self.row=None;self.cell=None
 
 def date_value(value):
-    value=value.strip()
-    for fmt in ("%Y-%m-%d","%Y-%m-%d %H:%M:%S","%b %d, %Y","%B %d, %Y","%d %b %Y","%b %d %Y","%Y/%m/%d"):
-        try: return datetime.strptime(value,fmt).date().isoformat()
-        except ValueError: pass
+    value=" ".join(str(value or "").split()).strip()
+    value=re.sub(r"^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+", "", value, flags=re.I)
+    value=re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", value, flags=re.I)
+    value=re.sub(r"\s+at\s+", " ", value, flags=re.I)
+    try:
+        return datetime.fromisoformat(value.replace("Z","+00:00")).date().isoformat()
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d","%Y/%m/%d","%b %d, %Y","%B %d, %Y","%d %b %Y","%d %B %Y","%d %b, %Y","%d %B, %Y","%b %d %Y","%B %d %Y","%m/%d/%Y","%m-%d-%Y","%d/%m/%Y","%d-%m-%Y"):
+        for suffix in ("", " %H:%M:%S", " %H:%M", " %I:%M %p", " %I:%M:%S %p"):
+            try: return datetime.strptime(value,fmt+suffix).date().isoformat()
+            except ValueError: pass
     return ""
 
 # Xtendamix's existing download codes encode the original resolution.

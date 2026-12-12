@@ -1,5 +1,5 @@
 import unittest
-from pulsecrate.xtendamix_history import parse_page,match_status,BASE
+from pulsecrate.xtendamix_history import parse_page,match_status,BASE,date_value
 class HistoryTest(unittest.TestCase):
     def test_parse(self):
         page='<table><tr><th>Artist</th><th>Title</th><th>Downloaded date</th></tr><tr><td>Artist</td><td><a href="/videos/ID/abcdefabcdefabcdefabcdef/download?ver=k">Song</a></td><td>2022-06-15</td></tr></table><a href="/download/page/2">Next</a>'
@@ -9,3 +9,8 @@ class HistoryTest(unittest.TestCase):
         self.assertIn(BASE+"/page/2",pages)
         self.assertEqual(match_status(rows[0],[{"artist":"Artist","title":"Song (Clean Extended)","media_type":"video"}]),"found")
         self.assertEqual(match_status(rows[0],[{"artist":"Artist","title":"Song (Clean Single)","media_type":"video"}]),"missing")
+
+    def test_date_formats(self):
+        for value in ("2026-12-12", "Saturday, December 12th, 2026 at 2:09 AM", "12/12/2026 02:09", "12 Dec 2026", "2026-12-12T02:09:00-05:00"):
+            self.assertEqual(date_value(value),"2026-12-12",value)
+        self.assertEqual(date_value("Unknown"),"")
