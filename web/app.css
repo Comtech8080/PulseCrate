@@ -72,3 +72,6 @@ body.file-drag-active::after{content:"Drop files to add them to the upload queue
 #xt-history-list .xt-history-open-track{cursor:pointer;text-align:left;text-decoration:underline;text-underline-offset:3px}
 #xt-history-list .xt-history-open-track:hover{filter:brightness(1.25)}
 #xt-history-list .xt-history-open-track:focus-visible{outline:2px solid #a58cff;outline-offset:2px}
+
+#chart-video-preview-download.preview-busy{opacity:1;cursor:wait;background:#43366d;color:#e1d9ff}
+#chart-video-preview-download.preview-owned{opacity:1;cursor:default;background:#163b2a;color:#91e5b5}
