@@ -338,6 +338,25 @@ class LibraryService:
                 page, _ = fetch(self.xtendamix_login(email, password))
         return page
 
+    def xtendamix_history(self):
+        from .xtendamix_history import BASE, parse_page, match_status
+        pending=[BASE]; visited=set(); rows=[]; seen=set()
+        while pending and len(visited)<200:
+            url=pending.pop(0)
+            if url in visited: continue
+            visited.add(url)
+            page=self._xtendamix_fetch(url,"Could not load Xtendamix download history")
+            parsed,links=parse_page(page,url,XTENDAMIX_VER_TO_CODE)
+            if not parsed:
+                raise ValueError("Could not recognize the authenticated history page. Sign in again or provide a saved history page for compatibility testing.")
+            for row in parsed:
+                key=(row["video_id"],row["version"],row["quality"],row["original_download_date"])
+                if key not in seen:seen.add(key);rows.append(row)
+            pending.extend(sorted(links-visited-set(pending)))
+        tracks=self.list_tracks()
+        for row in rows:row["status"]=match_status(row,tracks)
+        return {"rows":rows,"pages":len(visited),"complete":not pending}
+
     def xtendamix_search(self, query):
         query = re.sub(r"\s+", " ", str(query or "")).strip()
         if len(query) < 2:

@@ -1,0 +1,84 @@
+"""Read-only Xtendamix history discovery; download links remain on provider site."""
+import re
+import unicodedata
+from html.parser import HTMLParser
+from urllib.parse import urljoin,urlsplit,parse_qs
+from datetime import datetime
+
+BASE="https://xtendamix.com/download"
+class HistoryParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows=[]; self.links=[]; self.row=None; self.cell=None
+    def handle_starttag(self,tag,attrs):
+        attrs=dict(attrs)
+        if tag=="tr": self.row={"cells":[],"links":[]}
+        elif tag in ("td","th") and self.row is not None:
+            self.cell={"label":attrs.get("data-label",attrs.get("class","")),"text":""}
+        elif tag=="a" and attrs.get("href"):
+            link={"href":attrs["href"],"title":attrs.get("title",""),"rel":attrs.get("rel","")}
+            self.links.append(link)
+            if self.row is not None: self.row["links"].append(link)
+    def handle_data(self,data):
+        if self.cell is not None: self.cell["text"]+=" "+data
+    def handle_endtag(self,tag):
+        if tag in ("td","th") and self.cell is not None and self.row is not None:
+            self.cell["text"]=" ".join(self.cell["text"].split())
+            self.row["cells"].append(self.cell); self.cell=None
+        elif tag=="tr" and self.row is not None:
+            self.rows.append(self.row);self.row=None;self.cell=None
+
+def date_value(value):
+    value=value.strip()
+    for fmt in ("%Y-%m-%d","%Y-%m-%d %H:%M:%S","%b %d, %Y","%B %d, %Y","%d %b %Y","%b %d %Y","%Y/%m/%d"):
+        try: return datetime.strptime(value,fmt).date().isoformat()
+        except ValueError: pass
+    return ""
+
+def parse_page(page,url,versions):
+    parser=HistoryParser();parser.feed(page)
+    rows=[];headers=[];pages=set()
+    for row in parser.rows:
+        cells=row["cells"]; texts=[c["text"] for c in cells]
+        if not row["links"]:
+            if any(re.search(r"artist|title|track|download.*date",x,re.I) for x in texts): headers=texts
+            continue
+        fields={}
+        for idx,c in enumerate(cells):
+            label=(c["label"]+" "+(headers[idx] if idx<len(headers) else "")).lower()
+            for key,pattern in (("artist","artist"),("title","title|track|song"),("date","date|downloaded"),("version","version|edit"),("quality","quality|resolution")):
+                if re.search(pattern,label) and c["text"]: fields[key]=c["text"]
+        for link in row["links"]:
+            target=urljoin(url,link["href"]); p=urlsplit(target)
+            if p.scheme!="https" or p.hostname!="xtendamix.com": continue
+            match=re.search(r"/videos/ID/([a-f0-9]{24})(?:/|$)",p.path,re.I)
+            if not match: continue
+            ver=parse_qs(p.query).get("ver",[""])[0].lower()
+            code=versions.get(ver) or versions.get(ver.upper()) or ""
+            title=fields.get("title","");artist=fields.get("artist","")
+            if not title:
+                title=link["title"]
+            if not title: continue
+            date=fields.get("date","") or next((x for x in texts if date_value(x)),"")
+            rows.append({"video_id":match.group(1).lower(),"title":title,"artist":artist,"version":code or fields.get("version",""),"quality":fields.get("quality",""),"original_download_date":date,"date_sort":date_value(date),"url":"https://xtendamix.com/videos/ID/"+match.group(1).lower(),"source_page":url})
+    for link in parser.links:
+        target=urljoin(url,link["href"]); p=urlsplit(target)
+        if p.scheme=="https" and p.hostname=="xtendamix.com" and (p.path=="/download" or re.fullmatch(r"/download/page/\d+/?",p.path)) and (p.query or p.path!="/download"):
+            pages.add(target.split("#")[0])
+    return rows,pages
+
+def norm(value):
+    return "".join(c for c in unicodedata.normalize("NFKD",str(value or "")).casefold() if c.isalnum())
+
+def match_status(row,tracks):
+    title=norm(row["title"]);artist=norm(row["artist"])
+    if not title or not artist:return "review"
+    candidates=[t for t in tracks if not t.get("missing") and t.get("media_type")=="video" and norm(t.get("artist"))==artist]
+    labels={"CS":"cleansingle","CE":"cleanextended","DS":"dirtysingle","DE":"dirtyextended","RS":"remixservice"}
+    version=labels.get(row["version"])
+    if not version:return "review"
+    for t in candidates:
+        name=norm(t.get("title"))
+        if name==title+version or (name==title and title.endswith(version)):return "found"
+        if name==title:return "review"
+    return "missing"
