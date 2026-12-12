@@ -559,20 +559,46 @@ class LibraryService:
             pass
         return {"count": count}
 
-    def xtendamix_preview(self, video_id):
-        video_id = str(video_id or "").strip()
+    def xtendamix_preview(self, video_id, title="", artist=""):
+        from urllib.parse import urlsplit, parse_qs
+        video_id = str(video_id or "").strip().lower()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
             raise ValueError("Paste a valid Xtendamix video ID")
-        url = f"https://xtendamix.com/videos/ID/{video_id}"
-        page = self._xtendamix_fetch(url, "Could not load the Xtendamix video page")
-        match = re.search(r'https?://[^"\'<> ]*preview\.php\?video=[^"\'<> ]*', page, re.IGNORECASE)
-        if match:
-            return html.unescape(match.group(0))
-        server = re.search(r'file1[a-z]\.xtm-srv\.com', page, re.IGNORECASE)
-        slug = re.search(r'preview\.php\?video=([^"\'<> ]*)', page, re.IGNORECASE)
-        if server and slug:
-            return f"https://{server.group(1)}/preview.php?video={html.unescape(slug.group(1))}"
-        raise ValueError("Could not find a preview for this video")
+        page_error = None
+        try:
+            page = self._xtendamix_fetch(f"https://xtendamix.com/videos/ID/{video_id}", "Could not load the Xtendamix video page")
+            # The listing uses plinknew title as the preview slug, not necessarily
+            # a literal preview.php URL on the individual video page.
+            decoded = html.unescape(page).replace("\\/", "/")
+            match = re.search(r'https://file1[a-z]\.xtm-srv\.com/preview\.php\?video=[^"\'<>\s]+', decoded, re.I)
+            if match:
+                return match.group(0)
+            slug = re.search(r'plinknew[^>]*title=["\']([^"\']+)["\']', page, re.I)
+            if slug:
+                return "https://file1g.xtm-srv.com/preview.php?video="+quote(html.unescape(slug.group(1)),safe="")
+            server = re.search(r'file1[a-z]\.xtm-srv\.com', decoded, re.I)
+            slug = re.search(r'preview\.php\?video=([^"\'<>\s]+)', decoded, re.I)
+            if slug:
+                return f"https://{server.group(0) if server else 'file1g.xtm-srv.com'}/preview.php?video={slug.group(1)}"
+        except ValueError as exc:
+            page_error = str(exc)
+        # Fall back to the same authenticated catalogue search used by the
+        # existing Xtendamix import screen. Match the exact video ID only.
+        queries = list(dict.fromkeys(q for q in [f"{artist} {title}".strip(),str(title or "").strip()] if len(q)>=2))
+        for query in queries:
+            try:
+                result = self.xtendamix_search(query)
+            except ValueError as exc:
+                page_error = str(exc)
+                continue
+            for item in result.get("results", []):
+                if str(item.get("id","")).lower()!=video_id:
+                    continue
+                preview=item.get("preview","")
+                parsed=urlsplit(preview)
+                if parsed.scheme=="https" and re.fullmatch(r"file1[a-z]\.xtm-srv\.com",parsed.hostname or "") and parsed.path=="/preview.php" and parse_qs(parsed.query).get("video"):
+                    return preview
+        raise ValueError(page_error or "No preview found for this exact Xtendamix video in the catalogue")
 
     def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None):
         video_id = str(video_id or "").strip()

@@ -348,7 +348,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response(self.app.service.xtendamix_count(values.get("title", ""), values.get("artist", "")))
             if parsed.path == "/api/xtendamix/preview":
                 values = self.read_json()
-                return self.json_response({"preview": self.app.service.xtendamix_preview(values.get("video_id", ""))})
+                return self.json_response({"preview": self.app.service.xtendamix_preview(values.get("video_id", ""), values.get("title", ""), values.get("artist", ""))})
             if parsed.path == "/api/youtube/search":
                 values = self.read_json()
                 return self.json_response({"results": self.app.service.search_youtube(values.get("query", ""))})
