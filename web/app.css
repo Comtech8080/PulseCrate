@@ -49,3 +49,5 @@ body.file-drag-active::after{content:"Drop files to add them to the upload queue
 .xt-history-date-sort{background:none;border:0;color:inherit;font:inherit;text-transform:inherit;letter-spacing:inherit;text-align:left;cursor:pointer;padding:0}.xt-history-date-sort:hover{color:#c9bdff}
 
 .xt-history-view-tools{display:flex;align-items:center;flex-wrap:wrap;gap:12px 18px}.xt-history-view-tools label{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:12px;color:var(--muted)}.xt-history-view-tools select{min-width:78px;padding:6px 9px}
+
+.xt-history-job{color:#c9bdff;font-weight:600;font-size:12px;white-space:nowrap}.xt-history-job::before{content:"";display:inline-block;width:9px;height:9px;border:1px solid currentColor;border-right-color:transparent;border-radius:50%;margin-right:6px;animation:xt-history-spin .85s linear infinite}@media(prefers-reduced-motion:reduce){.xt-history-job::before{animation:none}}
