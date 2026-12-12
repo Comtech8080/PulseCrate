@@ -128,3 +128,13 @@
   background: #352d4c;
   outline: none;
 }
+
+.review:fullscreen #review-position,
+.review.review-fullscreen #review-position {
+  font-size: 24px;
+  font-weight: 700;
+  color: #fff;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

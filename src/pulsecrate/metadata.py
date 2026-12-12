@@ -172,6 +172,21 @@ def ffprobe(path):
         return {}
 
 
+def canonical_genres(values):
+    """Normalize separators and aliases without changing unrelated genre names."""
+    result = []
+    seen = set()
+    for value in values or []:
+        for item in re.split(r"[,;/|\x00]+", str(value)):
+            item = item.strip()
+            if re.fullmatch(r"hip[\s\-‐‑–]*hop", item, re.I):
+                item = "Hip-Hop"
+            if item and item.casefold() not in seen:
+                result.append(item)
+                seen.add(item.casefold())
+    return result
+
+
 def inspect_media(path):
     path = Path(path)
     stem = path.stem
@@ -183,7 +198,7 @@ def inspect_media(path):
     streams = info.get("streams", [])
     media_type = "video" if path.suffix.lower() in VIDEO_EXTENSIONS or any(s.get("codec_type") == "video" for s in streams) else "audio"
     raw_genre = tags.get("genre", "")
-    genres = [x.strip() for x in re.split(r"[,;/|]", raw_genre) if x.strip()]
+    genres = canonical_genres([raw_genre])
     raw_year = tags.get("date") or tags.get("year") or ""
     match = re.search(r"(19|20)\d{2}", raw_year)
     raw_bpm = tags.get("bpm") or tags.get("tbpm") or ""
@@ -246,7 +261,7 @@ def write_audio_tags(path, values):
     # Store one comma-separated genre value for DJ software compatibility.
     # An explicitly empty list clears the existing tag; unrelated edits leave it alone.
     if "genres" in values:
-        genres = [str(g).strip() for g in (values["genres"] or []) if str(g).strip()]
+        genres = canonical_genres(values["genres"])
         if genres:
             media["genre"] = [", ".join(genres)]
         elif "genre" in media:
@@ -266,12 +281,7 @@ def normalize_embedded_genre(path):
         raw = list(media.get("genre", []))
     except (KeyError, NotImplementedError):
         return "unsupported", []
-    genres = []
-    for value in raw:
-        for item in re.split(r"[,;/|\x00]+", str(value)):
-            item = item.strip()
-            if item and item.casefold() not in {g.casefold() for g in genres}:
-                genres.append(item)
+    genres = canonical_genres(raw)
     target = [", ".join(genres)] if genres else []
     if raw == target:
         return "unchanged", genres

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .db import connect, track_dict
-from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre
+from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre, canonical_genres
 from .virtualdj import read_cues, write_cues
 from .genre_detection import MusicBrainzGenreDetector, is_musical_genre
 from .popularity import PopularityDetector
@@ -1883,7 +1883,7 @@ class LibraryService:
             if self.config.get("disconnected_drive_path") or (drive and not os.path.ismount(drive)):
                 raise ValueError("Connect the active library drive before scanning.")
             database = connect(self.config["database"])
-            rows = database.execute("SELECT id, stored_path, embedded_genres_json FROM tracks ORDER BY id").fetchall()
+            rows = database.execute("SELECT id, stored_path, embedded_genres_json, genres_json FROM tracks ORDER BY id").fetchall()
             status.update(stage="scanning", total=len(rows))
             for row in rows:
                 if drive and not os.path.ismount(drive):
@@ -1898,12 +1898,14 @@ class LibraryService:
                         if outcome == "unsupported":
                             status["skipped"] += 1
                         else:
-                            # Preserve curated and pending genres. Refresh only the embedded snapshot.
+                            # Normalize curated genres independently; never replace them with embedded tags.
                             embedded = json.dumps(genres)
-                            if embedded != row["embedded_genres_json"]:
-                                database.execute("UPDATE tracks SET embedded_genres_json=?, updated_at=? WHERE id=?", (embedded, now(), row["id"]))
+                            curated = json.loads(row["genres_json"] or "[]")
+                            normalized = canonical_genres(curated)
+                            if embedded != row["embedded_genres_json"] or normalized != curated:
+                                database.execute("UPDATE tracks SET embedded_genres_json=?, genres_json=?, updated_at=? WHERE id=?", (embedded, json.dumps(normalized), now(), row["id"]))
                                 database.commit()
-                            status[outcome] += 1
+                            status["fixed" if outcome == "fixed" or normalized != curated else outcome] += 1
                 except Exception as exc:
                     database.rollback()
                     status["failed"] += 1
@@ -1993,7 +1995,7 @@ class LibraryService:
             raise DuplicateMediaError(self.get_track(existing["id"]))
         metadata = inspect_media(destination)
         embedded_genres = metadata["genres"]
-        final_genres = genres if genres is not None else [genre for genre in embedded_genres if is_musical_genre(genre)]
+        final_genres = canonical_genres(genres if genres is not None else [genre for genre in embedded_genres if is_musical_genre(genre)])
         final_title = (title or metadata["title"]).strip()[:300] or "Untitled"
         final_artist = (artist or metadata["artist"]).strip()[:200] or "Unknown Artist"
         decade = self.decade(metadata["year"])
@@ -2024,6 +2026,10 @@ class LibraryService:
             existing = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (digest.hexdigest(),)).fetchone()
             raise DuplicateMediaError(self.get_track(existing["id"]))
         track = self.get_track(cursor.lastrowid)
+        try:
+            normalize_embedded_genre(destination)
+        except (OSError, ValueError, ImportError, KeyError, NotImplementedError):
+            pass
         # Audio analysis is authoritative. Persist the detected BPM to the
         # media file immediately, while retaining embedded_bpm in the database
         # so the original tag remains available for review and comparison.
@@ -2197,7 +2203,7 @@ class LibraryService:
             allowed["popularity_approved"] = 1 if values["popularity_approved"] else 0
         if "genres" in values:
             genres = []
-            for value in values["genres"]:
+            for value in canonical_genres(values["genres"]):
                 clean = str(value).strip()
                 if clean and is_musical_genre(clean) and clean.casefold() not in [g.casefold() for g in genres]:
                     genres.append(clean)
@@ -2227,7 +2233,7 @@ class LibraryService:
                 else:
                     chosen = existing + suggested
                 deduped = []
-                for genre in chosen:
+                for genre in canonical_genres(chosen):
                     if genre.casefold() not in [item.casefold() for item in deduped]:
                         deduped.append(genre)
                 allowed["genres_json"] = json.dumps(deduped[:int(settings["max_genres"])])

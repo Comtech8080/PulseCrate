@@ -2,6 +2,7 @@ import json
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from .metadata import canonical_genres
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -144,11 +145,7 @@ class MusicBrainzGenreDetector:
 
     @staticmethod
     def _split_genre(value):
-        return [
-            normalize_label(item)
-            for item in re.split(r"\s*(?:/|;|,)\s*", normalize_label(value))
-            if is_musical_genre(item)
-        ]
+        return [item for item in canonical_genres([value]) if is_musical_genre(item)]
 
     def detect(self, artist, title, max_genres=5, preferred_year=None):
         original_artist = normalize_label(artist)

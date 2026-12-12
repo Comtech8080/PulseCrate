@@ -43,3 +43,8 @@ class GenreTagsTest(unittest.TestCase):
             self.assertEqual(media["title"], ["Keep"])
             self.assertEqual(normalize_embedded_genre("song.mp3")[0], "unchanged")
             self.assertEqual(media.saves, 1)
+
+    def test_hip_hop_aliases(self):
+        from pulsecrate.metadata import canonical_genres
+        self.assertEqual(canonical_genres(["Hip Hop", "HIP-HOP", "hiphop", "Rap"]), ["Hip-Hop", "Rap"])
+        self.assertEqual(canonical_genres(["Hip Hop Soul", "Pop"]), ["Hip Hop Soul", "Pop"])
