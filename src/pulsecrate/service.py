@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .db import connect, track_dict
-from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre, canonical_genres
+from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre, canonical_genres, ffprobe
 from .virtualdj import read_cues, write_cues
 from .genre_detection import MusicBrainzGenreDetector, is_musical_genre
 from .popularity import PopularityDetector
@@ -342,6 +342,35 @@ class LibraryService:
                 page, _ = fetch(self.xtendamix_login(email, password))
         return page
 
+    def _xtendamix_recovery_dir(self, video_id, version, quality):
+        root = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent)
+        return root / "xtendamix-recovery" / self._xtendamix_account_key() / video_id / version / quality
+
+    def _xtendamix_account_key(self):
+        return hashlib.sha256(str(self.get_settings().get("xtendamix_email") or "").strip().lower().encode()).hexdigest()
+
+    def _xtendamix_link_db(self):
+        root = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent)
+        root.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(root / "xtendamix-imports.sqlite3", timeout=30)
+        con.execute("CREATE TABLE IF NOT EXISTS imports (account TEXT, video_id TEXT, version TEXT, quality TEXT, sha256 TEXT, PRIMARY KEY(account,video_id,version,quality))")
+        return con
+
+    def _xtendamix_links(self):
+        con = self._xtendamix_link_db()
+        try:
+            return {(v,e,q):digest for v,e,q,digest in con.execute("SELECT video_id,version,quality,sha256 FROM imports WHERE account=?", (self._xtendamix_account_key(),))}
+        finally:
+            con.close()
+
+    def _remember_xtendamix_import(self, video_id, version, quality, track):
+        con = self._xtendamix_link_db()
+        try:
+            con.execute("INSERT OR REPLACE INTO imports VALUES (?,?,?,?,?)", (self._xtendamix_account_key(),video_id,version,quality,track["sha256"]))
+            con.commit()
+        finally:
+            con.close()
+
     def xtendamix_history(self, refresh=False, full=False):
         from .xtendamix_history import BASE, parse_page, match_track, date_value, library_index, history_download_url
         # Keep the history on the server, independently of removable library drives.
@@ -399,7 +428,10 @@ class LibraryService:
             return (row.get("video_id"),row.get("version"),row.get("original_download_date"))
         resolved={identity(row) for row in rows if history_download_url(row)}
         rows=[row for row in rows if history_download_url(row) or identity(row) not in resolved]
-        tracks=library_index(self.list_tracks())
+        all_tracks=self.list_tracks()
+        tracks=library_index(all_tracks)
+        by_hash={t.get('sha256'):t for t in all_tracks if not t.get('missing') and t.get('media_type')=='video'}
+        links=self._xtendamix_links()
         dates={}
         for row in rows:
             raw=row.get("original_download_date") or ""
@@ -407,6 +439,11 @@ class LibraryService:
             row["date_sort"]=dates[raw] or row.get("date_sort","")
             row["download_url"]=history_download_url(row)
             row["status"],row["track_id"]=match_track(row,tracks)
+            linked=by_hash.get(links.get((row["video_id"],row["version"],row["quality"])))
+            if linked:
+                row["status"],row["track_id"]=("found" if linked["approved"] else "pending"),linked["id"]
+            if row["status"] not in ("found","pending") and row["version"] in XTENDAMIX_VERSION_CODES and row["quality"] in ("SD","720p","1080p"):
+                row["recovery_available"]=any(self._xtendamix_recovery_dir(row["video_id"],row["version"],row["quality"]).glob("*.mp4"))
         rows.sort(key=lambda row: row.get("date_sort") or "", reverse=True)
         if refresh:
             self._xtendamix_history_progress = {"stage":"complete","pages":pages,"added":added,"saved":len(rows)}
@@ -655,9 +692,14 @@ class LibraryService:
         work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix" / job_id
         try:
             work.mkdir(parents=True, exist_ok=False)
-            cookie = self._xtendamix_cookie()
+            cookie = None
             total = len(versions)
             track = None
+            imported = []
+            from .xtendamix_history import match_track
+            drive = self.config.get('active_drive_path')
+            if self.config.get('disconnected_drive_path') or (drive and not self._is_mounted_path(Path(drive))):
+                raise ValueError('Connect the active library drive before downloading.')
             for index, vcode in enumerate(versions, 1):
                 version, edit = XTENDAMIX_VERSION_CODES[vcode]
                 label = "Remix Service" if version == "Remix" else f"{edit} {version}"
@@ -667,6 +709,21 @@ class LibraryService:
                 disposition = ""
                 html_seen = False
                 for quality in ((requested_quality,) if requested_quality else ("1080p", "720p", "SD")):
+                    known = self._xtendamix_links().get((video_id,vcode,quality))
+                    existing = self.find_duplicate(known) if known else None
+                    if existing and not existing["missing"] and existing["media_type"] == "video":
+                        track = existing
+                        imported.append(track)
+                        break
+                    recovery = self._xtendamix_recovery_dir(video_id,vcode,quality)
+                    saved = next(iter(recovery.glob("*.mp4")), None)
+                    if saved:
+                        data = saved.read_bytes()
+                        disposition = 'filename="' + saved.name + '"'
+                        content_type = "video/mp4"
+                        break
+                    if cookie is None:
+                        cookie = self._xtendamix_cookie()
                     ver = XTENDAMIX_VERSIONS[version][edit][quality]
                     url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}&reset=true"
                     for attempt in range(2):
@@ -715,31 +772,50 @@ class LibraryService:
                             data = None
                         else:
                             break
+                if not data and existing and not existing['missing'] and existing['media_type']=='video':
+                    self._set_xtendamix_version_status(job_id,index-1,'complete')
+                    continue
                 if not data:
                     message = f"Skipping {label} — not available (web page returned)." if html_seen else f"Skipping {label} — not available."
                     self._set_xtendamix_status(job_id, stage="downloading", percent=0, message=message)
                     self._set_xtendamix_version_status(job_id, index - 1, "skipped")
                     continue
                 filename = self._xtendamix_filename(disposition, content_type, video_id, vcode)
-                destination = work / filename
-                destination.write_bytes(data)
-                self._record_xtendamix_download()
+                recovery = self._xtendamix_recovery_dir(video_id,vcode,quality)
+                recovery.mkdir(parents=True,exist_ok=True)
+                destination = recovery / (Path(filename).stem + ".mp4")
+                if not saved:
+                    destination.write_bytes(data)
+                    self._record_xtendamix_download()
+                probe = ffprobe(destination)
+                if not any(stream.get("codec_type")=="video" for stream in probe.get("streams",[])):
+                    destination.unlink(missing_ok=True)
+                    raise ValueError("Xtendamix did not return a valid video file.")
+                filename = destination.name
                 self._set_xtendamix_status(job_id, stage="importing", percent=95,
                                            message=f"Importing {label} into PulseCrate.")
                 import_title = title or Path(filename).stem
                 import_title = f"{import_title} ({label})"
-                with destination.open("rb") as source:
-                    track = self.import_file(filename, source, title=import_title, artist=artist)
+                try:
+                    with destination.open("rb") as source:
+                        track = self.import_file(filename, source, title=import_title, artist=artist)
+                except DuplicateMediaError as exc:
+                    track = exc.track
+                if not track or track.get("missing") or not Path(track["stored_path"]).is_file() or track.get("media_type")!="video":
+                    raise ValueError("Import did not produce an available library video. Download retained for retry.")
+                self._remember_xtendamix_import(video_id,vcode,quality,track)
+                destination.unlink(missing_ok=True)
+                imported.append(track)
                 self._set_xtendamix_version_status(job_id, index - 1, "complete")
             if track is None:
                 raise ValueError("None of the selected versions were available to download")
             self._set_xtendamix_status(job_id, stage="complete", percent=100,
-                                       message="Xtendamix download complete.", track=track)
+                                       message="Xtendamix import verified in library.", track=track, tracks=imported)
         except DuplicateMediaError as exc:
             self._set_xtendamix_status(job_id, stage="duplicate", percent=100,
                                        message=str(exc), track=exc.track)
         except Exception as exc:
-            self._set_xtendamix_status(job_id, stage="failed", message=str(exc), error=str(exc))
+            self._set_xtendamix_status(job_id, stage="failed", message=str(exc), error=str(exc), tracks=locals().get("imported", []))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -2026,16 +2102,13 @@ class LibraryService:
             existing = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (digest.hexdigest(),)).fetchone()
             raise DuplicateMediaError(self.get_track(existing["id"]))
         track = self.get_track(cursor.lastrowid)
+        # The database row and file are committed. Tag or descriptor failures
+        # must not falsely report an unsuccessful import.
+        warnings = []
         try:
             normalize_embedded_genre(destination)
-        except (OSError, ValueError, ImportError, KeyError, NotImplementedError):
-            pass
-        # Audio analysis is authoritative. Persist the detected BPM to the
-        # media file immediately, while retaining embedded_bpm in the database
-        # so the original tag remains available for review and comparison.
-        if track.get("bpm") is not None:
-            write_audio_tags(track["stored_path"], {"bpm": track["bpm"]})
-        if title or artist or genres is not None:
+            if track.get("bpm") is not None:
+                write_audio_tags(track["stored_path"], {"bpm": track["bpm"]})
             tags = {}
             if title:
                 tags["title"] = final_title
@@ -2043,11 +2116,14 @@ class LibraryService:
                 tags["artist"] = final_artist
             if genres is not None:
                 tags["genres"] = final_genres
-            write_audio_tags(track["stored_path"], tags)
-        self._refresh_active_drive_descriptor()
-        # The file and pending approval row are already committed. Optional
-        # lookup failures must not turn a successful import into a failed job.
-        warnings = []
+            if tags:
+                write_audio_tags(track["stored_path"], tags)
+        except Exception as exc:
+            warnings.append("Embedded tags: " + str(exc))
+        try:
+            self._refresh_active_drive_descriptor()
+        except Exception as exc:
+            warnings.append("Drive descriptor: " + str(exc))
         if self.get_settings()["genre_mode"] != "off":
             try:
                 track = self.detect_genres(track["id"])
