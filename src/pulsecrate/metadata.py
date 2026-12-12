@@ -181,6 +181,8 @@ def canonical_genres(values):
             item = item.strip()
             if re.fullmatch(r"hip[\s\-‐‑–]*hop", item, re.I):
                 item = "Hip-Hop"
+            elif re.fullmatch(r"euro[\s\-‐‑–]*dance", item, re.I):
+                item = "Euro Dance"
             if item and item.casefold() not in seen:
                 result.append(item)
                 seen.add(item.casefold())

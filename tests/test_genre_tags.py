@@ -48,3 +48,8 @@ class GenreTagsTest(unittest.TestCase):
         from pulsecrate.metadata import canonical_genres
         self.assertEqual(canonical_genres(["Hip Hop", "HIP-HOP", "hiphop", "Rap"]), ["Hip-Hop", "Rap"])
         self.assertEqual(canonical_genres(["Hip Hop Soul", "Pop"]), ["Hip Hop Soul", "Pop"])
+
+    def test_euro_dance_aliases(self):
+        from pulsecrate.metadata import canonical_genres
+        self.assertEqual(canonical_genres(["EuroDance", "euro-dance", "EURO DANCE", "Pop"]), ["Euro Dance", "Pop"])
+        self.assertEqual(canonical_genres(["Euro Dance Classics"]), ["Euro Dance Classics"])
