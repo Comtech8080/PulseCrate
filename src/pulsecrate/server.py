@@ -316,6 +316,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.handle_upload()
             if parsed.path == "/api/bpm-scan":
                 return self.json_response(self.app.service.start_bpm_scan(), 202)
+            if parsed.path == "/api/genre-format-scan":
+                return self.json_response(self.app.service.start_genre_format_scan(), 202)
             if parsed.path == "/api/popularity-scan":
                 return self.json_response(self.app.service.start_popularity_scan(), 202)
             if parsed.path == "/api/upload/preflight":
