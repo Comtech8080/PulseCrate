@@ -1980,10 +1980,22 @@ class LibraryService:
                 tags["genres"] = final_genres
             write_audio_tags(track["stored_path"], tags)
         self._refresh_active_drive_descriptor()
+        # The file and pending approval row are already committed. Optional
+        # lookup failures must not turn a successful import into a failed job.
+        warnings = []
         if self.get_settings()["genre_mode"] != "off":
-            track = self.detect_genres(track["id"])
+            try:
+                track = self.detect_genres(track["id"])
+            except Exception as exc:
+                warnings.append("Genre lookup: " + str(exc))
         if self.get_settings()["popularity_mode"] == "automatic":
-            track = self.detect_popularity(track["id"])
+            try:
+                track = self.detect_popularity(track["id"])
+            except Exception as exc:
+                warnings.append("Popularity lookup: " + str(exc))
+        if warnings:
+            track = self.get_track(track["id"])
+            track["import_warnings"] = warnings
         return track
 
     def detect_popularity(self, track_id):
