@@ -392,6 +392,11 @@ class LibraryService:
                 rows=[json.loads(r[0]) for r in con.execute("SELECT payload FROM history WHERE account=?", (account,))]
             finally:
                 con.close()
+        # Old cache entries lacked resolution; suppress those only when a matching known-quality entry exists.
+        def identity(row):
+            return (row.get("video_id"),row.get("version"),row.get("original_download_date"))
+        resolved={identity(row) for row in rows if history_download_url(row)}
+        rows=[row for row in rows if history_download_url(row) or identity(row) not in resolved]
         tracks=library_index(self.list_tracks())
         dates={}
         for row in rows:
@@ -607,13 +612,15 @@ class LibraryService:
                     return preview
         raise ValueError(page_error or "No preview found for this exact Xtendamix video in the catalogue")
 
-    def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None):
+    def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None, quality=None):
         video_id = str(video_id or "").strip()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
             raise ValueError("Paste a valid Xtendamix video ID")
         cookie = str(cookie or "").strip()
         if cookie:
             self.update_settings({"xtendamix_cookie": cookie})
+        if quality not in (None, "", "SD", "720p", "1080p"):
+            raise ValueError("Unsupported video quality")
         if versions is None:
             versions = list(XTENDAMIX_VERSION_CODES.keys())
         versions = [str(v).strip().upper() for v in versions if str(v).strip().upper() in XTENDAMIX_VERSION_CODES]
@@ -635,14 +642,14 @@ class LibraryService:
                 "versions": labels, "version_stages": ["queued"] * len(labels),
                 "created_at": now(), "updated_at": now(),
             }
-            self._xtendamix_queue.append((job_id, video_id, versions, title, artist))
+            self._xtendamix_queue.append((job_id, video_id, versions, title, artist, quality))
             started = not self._xtendamix_queue_running
             self._xtendamix_queue_running = True
         if started:
             threading.Thread(target=self._run_xtendamix_queue, daemon=True).start()
         return self.xtendamix_download_status(job_id)
 
-    def _run_xtendamix_download(self, job_id, video_id, versions, title, artist):
+    def _run_xtendamix_download(self, job_id, video_id, versions, title, artist, requested_quality=None):
         work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix" / job_id
         try:
             work.mkdir(parents=True, exist_ok=False)
@@ -657,7 +664,7 @@ class LibraryService:
                 content_type = ""
                 disposition = ""
                 html_seen = False
-                for quality in ("1080p", "720p", "SD"):
+                for quality in ((requested_quality,) if requested_quality else ("1080p", "720p", "SD")):
                     ver = XTENDAMIX_VERSIONS[version][edit][quality]
                     url = f"https://xtendamix.com/videos/ID/{video_id}/download?ver={ver}&reset=true"
                     for attempt in range(2):
@@ -740,8 +747,8 @@ class LibraryService:
                 with self._xtendamix_lock:
                     if not self._xtendamix_queue:
                         break
-                    job_id, video_id, versions, title, artist = self._xtendamix_queue.pop(0)
-                self._run_xtendamix_download(job_id, video_id, versions, title, artist)
+                    job_id, video_id, versions, title, artist, quality = self._xtendamix_queue.pop(0)
+                self._run_xtendamix_download(job_id, video_id, versions, title, artist, quality)
         finally:
             with self._xtendamix_lock:
                 self._xtendamix_queue_running = False

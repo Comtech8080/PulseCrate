@@ -333,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
                 values = self.read_json()
                 result = self.app.service.start_xtendamix_download(
                     values.get("video_id", ""), values.get("versions"),
-                    values.get("title", ""), values.get("artist", ""), values.get("cookie", ""),
+                    values.get("title", ""), values.get("artist", ""), values.get("cookie", ""), values.get("quality"),
                 )
                 return self.json_response(result, 202)
             if parsed.path == "/api/xtendamix/login":
