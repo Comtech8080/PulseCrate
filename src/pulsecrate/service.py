@@ -83,6 +83,7 @@ class LibraryService:
         self._youtube_jobs = {}
         self._xtendamix_lock = threading.Lock()
         self._xtendamix_history_lock = threading.Lock()
+        self._xtendamix_history_progress = {"stage":"idle","pages":0,"added":0,"saved":0}
         self._xtendamix_jobs = {}
         self._xtendamix_queue = []
         self._xtendamix_queue_running = False
@@ -360,6 +361,7 @@ class LibraryService:
                 complete=bool(meta and meta[1])
                 incremental=complete and bool(known) and not full
                 if refresh:
+                    self._xtendamix_history_progress = {"stage":"scanning","pages":0,"added":0,"saved":len(known)}
                     pending=[BASE]; visited=set()
                     while pending and len(visited)<200:
                         url=pending.pop(0)
@@ -376,6 +378,7 @@ class LibraryService:
                                 known.add(key);new_count+=1;added+=1
                             con.execute("INSERT OR IGNORE INTO history VALUES (?, ?, ?)",(account,key,json.dumps(row,ensure_ascii=False)))
                         con.commit()
+                        self._xtendamix_history_progress = {"stage":"scanning","pages":pages,"added":added,"saved":len(known)}
                         # History is assumed newest-first; stop once a page is entirely known.
                         if incremental and new_count==0:
                             pending=[];break
@@ -384,11 +387,15 @@ class LibraryService:
                     con.execute("INSERT OR REPLACE INTO history_sync VALUES (?, ?, ?)",(account,now(),int(complete)))
                     con.commit()
                     meta=con.execute("SELECT updated_at, complete FROM history_sync WHERE account=?", (account,)).fetchone()
+                if refresh:
+                    self._xtendamix_history_progress = {"stage":"comparing","pages":pages,"added":added,"saved":len(known)}
                 rows=[json.loads(r[0]) for r in con.execute("SELECT payload FROM history WHERE account=?", (account,))]
             finally:
                 con.close()
         tracks=self.list_tracks()
         for row in rows:row["status"]=match_status(row,tracks)
+        if refresh:
+            self._xtendamix_history_progress = {"stage":"complete","pages":pages,"added":added,"saved":len(rows)}
         return {"rows":rows,"pages":pages,"added":added,"complete":complete,"updated_at":meta[0] if meta else None}
 
     def xtendamix_search(self, query):

@@ -154,6 +154,8 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/charts/preview-audio":
             url = parse_qs(parsed.query).get("url", [""])[0]
             return self.serve_preview_audio(url)
+        if parsed.path == "/api/xtendamix/history-progress":
+            return self.json_response(dict(self.app.service._xtendamix_history_progress))
         if parsed.path == "/api/xtendamix/history":
             try:
                 query=parse_qs(parsed.query)
