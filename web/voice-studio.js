@@ -6,7 +6,7 @@
   const engineSelect=el("voice-engine-select"), manager=el("voice-manage-engine");
   const filter=el("voice-engine-filter");
   let favorites={};try{favorites=JSON.parse(localStorage.getItem("pulsecrate-voice-favorites")||"{}")||{};}catch(e){}
-  function fillEngines(){const previous=engineSelect.value||localStorage.getItem("pulsecrate-voice-engine");engineSelect.replaceChildren();for(const [id,e] of Object.entries(engineData)){if(!e.installed)continue;if(filter.value==="freeonline"&&(!e.online||e.cloud))continue;if(filter.value==="local"&&e.online)continue;if(filter.value==="all"&&e.cloud)continue;if(filter.value==="paid"&&!e.cloud)continue;const option=node("option",e.label+" · "+e.cost+" · "+e.version);option.value=id;engineSelect.append(option);}if(Array.from(engineSelect.options).some(o=>o.value===previous))engineSelect.value=previous;populateVoices();}
+  function fillEngines(){const previous=engineSelect.value||localStorage.getItem("pulsecrate-voice-engine");engineSelect.replaceChildren();for(const [id,e] of Object.entries(engineData)){if(!e.installed)continue;if(filter.value==="freeonline"&&(!e.online||e.cloud))continue;if(filter.value==="local"&&e.online)continue;if(filter.value==="all"&&e.cloud)continue;if(filter.value==="paid"&&!e.cloud)continue;const option=node("option","✅ "+e.label+" · "+e.cost+" · "+e.version);option.value=id;engineSelect.append(option);}if(Array.from(engineSelect.options).some(o=>o.value===previous))engineSelect.value=previous;populateVoices();}
   filter.value=localStorage.getItem("pulsecrate-engine-filter")||"all";filter.onchange=()=>{localStorage.setItem("pulsecrate-engine-filter",filter.value);clearPreview();fillEngines();};
   el("voice-gender").onchange=renderSamples;el("voice-favorites-only").onchange=renderSamples;
   function selected(){return engineData[engineSelect.value];}
@@ -73,6 +73,12 @@
   }
   function renderInstall(info) {
     engineData=info.engines||engineData;
+    for(const option of manager.options){
+      const engine=engineData[option.value];
+      if(!option.dataset.label)option.dataset.label=option.textContent;
+      const installed=!!engine?.installed;
+      option.textContent=(installed?"✅ ":"")+option.dataset.label+(installed?(engine.cloud?" (Configured)":" (Installed)"):"");
+    }
     const managed=engineData[manager.value];const active=Object.values(engineData).find(e=>e.installation.stage==="installing");const job=(active||managed)?.installation||{stage:"idle",percent:0,message:""};
     const running=!!active;
     ready=!!selected()?.installed&&!running;generate.disabled=!ready||busy;syncPreview();
