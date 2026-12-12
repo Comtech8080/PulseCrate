@@ -27,3 +27,10 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(history_download_url(row),"")
         row["quality"]="720p"
         self.assertTrue(history_download_url(row).endswith("ver=g"))
+
+    def test_pending_approval(self):
+        row={"artist":"Artist","title":"Song","version":"CE"}
+        track={"artist":"Artist","title":"Song (Clean Extended)","media_type":"video","approved":0}
+        self.assertEqual(match_status(row,[track]),"pending")
+        self.assertEqual(match_status(row,[dict(track,approved=1)]),"found")
+        self.assertEqual(match_status(row,[dict(track,missing=True)]),"missing")
