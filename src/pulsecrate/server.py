@@ -156,7 +156,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.serve_preview_audio(url)
         if parsed.path == "/api/xtendamix/history":
             try:
-                return self.json_response(self.app.service.xtendamix_history())
+                query=parse_qs(parsed.query)
+                return self.json_response(self.app.service.xtendamix_history(refresh=query.get("refresh", ["0"])[0]=="1", full=query.get("full", ["0"])[0]=="1"))
             except ValueError as exc:
                 return self.json_response({"error":str(exc)},400)
         if parsed.path == "/api/xtendamix/new-releases":
