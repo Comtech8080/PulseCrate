@@ -1,6 +1,16 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
+import sys
+from types import ModuleType
 from pulsecrate.metadata import write_audio_tags, inspect_media, normalize_embedded_genre
+
+def mock_mutagen(media):
+    module = ModuleType("mutagen")
+    module.File = Mock(return_value=media)
+    easyid3 = ModuleType("mutagen.easyid3")
+    easyid3.EasyID3 = Mock()
+    module.easyid3 = easyid3
+    return patch.dict(sys.modules, {"mutagen": module, "mutagen.easyid3": easyid3})
 
 class GenreTagsTest(unittest.TestCase):
     def test_write_comma_separated_and_clear(self):
@@ -8,7 +18,7 @@ class GenreTagsTest(unittest.TestCase):
             tags = True
             def save(self): pass
         media = Media(genre=["Old"])
-        with patch("mutagen.File", return_value=media):
+        with mock_mutagen(media):
             self.assertTrue(write_audio_tags("song.mp3", {"genres":["Pop","Dance","House"]}))
             self.assertEqual(media["genre"], ["Pop, Dance, House"])
             write_audio_tags("song.mp3", {"title":"Song"})
@@ -27,7 +37,7 @@ class GenreTagsTest(unittest.TestCase):
             saves = 0
             def save(self): self.saves += 1
         media = Media(genre=["Pop; Dance", "House|Pop"], title=["Keep"])
-        with patch("mutagen.File", return_value=media):
+        with mock_mutagen(media):
             self.assertEqual(normalize_embedded_genre("song.mp3"), ("fixed", ["Pop","Dance","House"]))
             self.assertEqual(media["genre"], ["Pop, Dance, House"])
             self.assertEqual(media["title"], ["Keep"])
