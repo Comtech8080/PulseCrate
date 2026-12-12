@@ -68,3 +68,7 @@ body.file-drag-active::after{content:"Drop files to add them to the upload queue
 #suggested-genres .suggested-tag.genre-applied{background:#123b2a!important;border-color:#39b978!important;color:#d4ffe6!important}
 #suggested-genres .suggested-tag.genre-applied small{color:#a0dfba}
 #suggested-genres .suggested-tag.genre-applied b::before{content:"✓ ";color:#65e6a0}
+
+#xt-history-list .xt-history-open-track{cursor:pointer;text-align:left;text-decoration:underline;text-underline-offset:3px}
+#xt-history-list .xt-history-open-track:hover{filter:brightness(1.25)}
+#xt-history-list .xt-history-open-track:focus-visible{outline:2px solid #a58cff;outline-offset:2px}

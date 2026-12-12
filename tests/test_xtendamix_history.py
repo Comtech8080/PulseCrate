@@ -34,3 +34,11 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(match_status(row,[track]),"pending")
         self.assertEqual(match_status(row,[dict(track,approved=1)]),"found")
         self.assertEqual(match_status(row,[dict(track,missing=True)]),"missing")
+
+    def test_match_returns_database_id(self):
+        from pulsecrate.xtendamix_history import match_track,library_index
+        row={"artist":"Artist","title":"Song","version":"CE"}
+        tracks=[{"id":11,"artist":"Artist","title":"Song (Clean Extended)","media_type":"video","approved":0},{"id":22,"artist":"Artist","title":"Song (Clean Extended)","media_type":"video","approved":1},{"id":33,"artist":"Artist","title":"Song (Clean Single)","media_type":"video","approved":1}]
+        self.assertEqual(match_track(row,library_index(tracks)),("found",22))
+        self.assertEqual(match_track(row,tracks[:1]),("pending",11))
+        self.assertEqual(match_track(row,tracks[2:]),("missing",None))

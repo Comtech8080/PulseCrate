@@ -114,17 +114,27 @@ def library_index(tracks):
         if not track.get("missing") and track.get("media_type")=="video":
             titles=index.setdefault(norm(track.get("artist")),{})
             title=norm(track.get("title"))
-            titles[title]=titles.get(title,False) or bool(track.get("approved",True))
+            titles.setdefault(title,[]).append(track)
     return index
 
-def match_status(row,tracks):
+def match_track(row,tracks):
     title=norm(row["title"]);artist=norm(row["artist"])
-    if not title or not artist:return "review"
+    if not title or not artist:return "review",None
     candidates=(tracks if isinstance(tracks,dict) else library_index(tracks)).get(artist,{})
     labels={"CS":"cleansingle","CE":"cleanextended","DS":"dirtysingle","DE":"dirtyextended","RS":"remixservice"}
     version=labels.get(row["version"])
-    if not version:return "review"
-    matches=[name for name in (title+version,title if title.endswith(version) else "") if name and name in candidates]
-    if matches:return "found" if any(candidates[name] for name in matches) else "pending"
-    if title in candidates:return "review"
-    return "missing"
+    if not version:return "review",None
+    matches=[]
+    for name in dict.fromkeys([title+version,title if title.endswith(version) else ""]):
+        if name:matches.extend(candidates.get(name,[]))
+    if matches:
+        # Prefer an approved match, then stable database ID. Do not guess by
+        # title alone when the requested edit is not known.
+        matches.sort(key=lambda t:(not bool(t.get("approved",True)),t.get("id") or 0))
+        track=matches[0]
+        return ("found" if track.get("approved",True) else "pending"),track.get("id")
+    if title in candidates:return "review",None
+    return "missing",None
+
+def match_status(row,tracks):
+    return match_track(row,tracks)[0]
