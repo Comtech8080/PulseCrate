@@ -92,15 +92,20 @@ def parse_page(page,url,versions):
 def norm(value):
     return "".join(c for c in unicodedata.normalize("NFKD",str(value or "")).casefold() if c.isalnum())
 
+def library_index(tracks):
+    index={}
+    for track in tracks:
+        if not track.get("missing") and track.get("media_type")=="video":
+            index.setdefault(norm(track.get("artist")),set()).add(norm(track.get("title")))
+    return index
+
 def match_status(row,tracks):
     title=norm(row["title"]);artist=norm(row["artist"])
     if not title or not artist:return "review"
-    candidates=[t for t in tracks if not t.get("missing") and t.get("media_type")=="video" and norm(t.get("artist"))==artist]
+    candidates=(tracks if isinstance(tracks,dict) else library_index(tracks)).get(artist,set())
     labels={"CS":"cleansingle","CE":"cleanextended","DS":"dirtysingle","DE":"dirtyextended","RS":"remixservice"}
     version=labels.get(row["version"])
     if not version:return "review"
-    for t in candidates:
-        name=norm(t.get("title"))
-        if name==title+version or (name==title and title.endswith(version)):return "found"
-        if name==title:return "review"
+    if title+version in candidates or (title in candidates and title.endswith(version)):return "found"
+    if title in candidates:return "review"
     return "missing"
