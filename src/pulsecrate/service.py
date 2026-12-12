@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .db import connect, track_dict
-from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags
+from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre
 from .virtualdj import read_cues, write_cues
 from .genre_detection import MusicBrainzGenreDetector, is_musical_genre
 from .popularity import PopularityDetector
@@ -87,6 +87,8 @@ class LibraryService:
         self._xtendamix_jobs = {}
         self._xtendamix_queue = []
         self._xtendamix_queue_running = False
+        self._genre_format_lock = threading.Lock()
+        self._genre_format_status = {"stage":"idle","total":0,"processed":0,"fixed":0,"unchanged":0,"skipped":0,"failed":0,"percent":0,"current_file":"","errors":[]}
         self._popularity_scan_lock = threading.Lock()
         self._popularity_scan_status = {
             "stage": "idle", "total": 0, "processed": 0, "checked": 0, "failed": 0,
@@ -1858,6 +1860,63 @@ class LibraryService:
             if database is not None:
                 database.close()
             self._popularity_scan_lock.release()
+
+    def genre_format_status(self):
+        return dict(self._genre_format_status)
+
+    def start_genre_format_scan(self):
+        if not self._genre_format_lock.acquire(blocking=False):
+            return self.genre_format_status()
+        self._genre_format_status = {"stage":"queued","total":0,"processed":0,"fixed":0,"unchanged":0,"skipped":0,"failed":0,"percent":0,"current_file":"","errors":[]}
+        try:
+            threading.Thread(target=self._run_genre_format_scan, daemon=True).start()
+        except Exception:
+            self._genre_format_lock.release()
+            raise
+        return self.genre_format_status()
+
+    def _run_genre_format_scan(self):
+        status = self._genre_format_status
+        database = None
+        try:
+            drive = self.config.get("active_drive_path")
+            if self.config.get("disconnected_drive_path") or (drive and not os.path.ismount(drive)):
+                raise ValueError("Connect the active library drive before scanning.")
+            database = connect(self.config["database"])
+            rows = database.execute("SELECT id, stored_path, embedded_genres_json FROM tracks ORDER BY id").fetchall()
+            status.update(stage="scanning", total=len(rows))
+            for row in rows:
+                if drive and not os.path.ismount(drive):
+                    raise ValueError("Active library drive disconnected; scan stopped.")
+                path = Path(row["stored_path"])
+                status["current_file"] = path.name
+                try:
+                    if not path.is_file():
+                        status["skipped"] += 1
+                    else:
+                        outcome, genres = normalize_embedded_genre(path)
+                        if outcome == "unsupported":
+                            status["skipped"] += 1
+                        else:
+                            # Preserve curated and pending genres. Refresh only the embedded snapshot.
+                            embedded = json.dumps(genres)
+                            if embedded != row["embedded_genres_json"]:
+                                database.execute("UPDATE tracks SET embedded_genres_json=?, updated_at=? WHERE id=?", (embedded, now(), row["id"]))
+                                database.commit()
+                            status[outcome] += 1
+                except Exception as exc:
+                    database.rollback()
+                    status["failed"] += 1
+                    status["errors"] = (status["errors"] + [f"{path.name}: {exc}"])[-20:]
+                status["processed"] += 1
+                status["percent"] = int(100 * status["processed"] / max(1, status["total"]))
+            status.update(stage="complete", percent=100, current_file="")
+        except Exception as exc:
+            status.update(stage="failed", message=str(exc))
+        finally:
+            if database is not None:
+                database.close()
+            self._genre_format_lock.release()
 
     def start_popularity_scan(self):
         """Start or safely retry the background popularity scan."""

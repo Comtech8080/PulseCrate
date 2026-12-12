@@ -253,3 +253,31 @@ def write_audio_tags(path, values):
             del media["genre"]
     media.save()
     return True
+
+def normalize_embedded_genre(path):
+    """Normalize existing genre values only, leaving other metadata untouched."""
+    from mutagen import File
+    media = File(path, easy=True)
+    if media is None:
+        return "unsupported", []
+    if media.tags is None:
+        return "unchanged", []
+    try:
+        raw = list(media.get("genre", []))
+    except (KeyError, NotImplementedError):
+        return "unsupported", []
+    genres = []
+    for value in raw:
+        for item in re.split(r"[,;/|\x00]+", str(value)):
+            item = item.strip()
+            if item and item.casefold() not in {g.casefold() for g in genres}:
+                genres.append(item)
+    target = [", ".join(genres)] if genres else []
+    if raw == target:
+        return "unchanged", genres
+    if target:
+        media["genre"] = target
+    elif "genre" in media:
+        del media["genre"]
+    media.save()
+    return "fixed", genres

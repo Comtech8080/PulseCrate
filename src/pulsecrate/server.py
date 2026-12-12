@@ -144,6 +144,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response(self.app.service.dashboard())
         if parsed.path == "/api/bpm-scan":
             return self.json_response(self.app.service.bpm_scan_status())
+        if parsed.path == "/api/genre-format-scan":
+            return self.json_response(self.app.service.genre_format_status())
         if parsed.path == "/api/popularity-scan":
             return self.json_response(self.app.service.popularity_scan_status())
         if parsed.path == "/api/charts":
