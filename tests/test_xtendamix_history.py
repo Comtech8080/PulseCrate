@@ -14,3 +14,8 @@ class HistoryTest(unittest.TestCase):
         for value in ("2026-12-12", "Saturday, December 12th, 2026 at 2:09 AM", "12/12/2026 02:09", "12 Dec 2026", "2026-12-12T02:09:00-05:00"):
             self.assertEqual(date_value(value),"2026-12-12",value)
         self.assertEqual(date_value("Unknown"),"")
+
+    def test_history_short_year_order(self):
+        values=["Jul 09, '20", "May 31, '21", "Mar 24, '20", "Jul 27, '21", "Aug 07, '21", "Oct 06, '22", "Oct 01, '19"]
+        self.assertEqual(sorted(values,key=date_value,reverse=True),[values[i] for i in (5,4,3,1,0,2,6)])
+        self.assertEqual(date_value("Jul 09, ’20"),"2020-07-09")

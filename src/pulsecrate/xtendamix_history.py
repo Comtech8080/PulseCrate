@@ -33,11 +33,13 @@ def date_value(value):
     value=re.sub(r"^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+", "", value, flags=re.I)
     value=re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", value, flags=re.I)
     value=re.sub(r"\s+at\s+", " ", value, flags=re.I)
+    # History uses abbreviated years, e.g. Jul 09, '20.
+    value=re.sub(r"(?<=,\s)['’‘](\d{2})\b", r"\1", value)
     try:
         return datetime.fromisoformat(value.replace("Z","+00:00")).date().isoformat()
     except ValueError:
         pass
-    for fmt in ("%Y-%m-%d","%Y/%m/%d","%b %d, %Y","%B %d, %Y","%d %b %Y","%d %B %Y","%d %b, %Y","%d %B, %Y","%b %d %Y","%B %d %Y","%m/%d/%Y","%m-%d-%Y","%d/%m/%Y","%d-%m-%Y"):
+    for fmt in ("%b %d, %y","%B %d, %y","%b %d %y","%d %b %y","%Y-%m-%d","%Y/%m/%d","%b %d, %Y","%B %d, %Y","%d %b %Y","%d %B %Y","%d %b, %Y","%d %B, %Y","%b %d %Y","%B %d %Y","%m/%d/%Y","%m-%d-%Y","%d/%m/%Y","%d-%m-%Y"):
         for suffix in ("", " %H:%M:%S", " %H:%M", " %I:%M %p", " %I:%M:%S %p"):
             try: return datetime.strptime(value,fmt+suffix).date().isoformat()
             except ValueError: pass
