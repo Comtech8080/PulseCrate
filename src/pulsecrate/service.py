@@ -2050,10 +2050,11 @@ class LibraryService:
 
     @staticmethod
     def _line_dance_key(artist, title):
-        from .genre_detection import clean_artist, clean_title
+        from .genre_detection import clean_title
+        from .popularity import popularity_artist
         def key(value):
             return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
-        return key(clean_artist(artist)), key(clean_title(title))
+        return key(popularity_artist(artist)), key(clean_title(title))
 
     def line_dance_keys(self):
         if not self.get_settings().get("line_dancing_auto_tag", True):
