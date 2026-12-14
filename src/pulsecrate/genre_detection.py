@@ -177,11 +177,11 @@ class MusicBrainzGenreDetector:
                     "provider": "MusicBrainz", "score": score,
                     "artist": credit, "title": recording.get("title"),
                     "album": "", "year": _year(recording.get("first-release-date")),
-                    "genres": [
+                    "genres": canonical_genres([
                         normalize_label(tag.get("name")).title()
                         for tag in recording.get("tags") or []
                         if is_musical_genre(tag.get("name"))
-                    ],
+                    ]),
                 })
         except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
             provider_errors.append(f"MusicBrainz {type(exc).__name__}")

@@ -2,6 +2,7 @@ import json
 import math
 import sqlite3
 from pathlib import Path
+from .metadata import canonical_genres
 
 
 def connect(path):
@@ -72,8 +73,8 @@ def _cue_list(value):
 
 def track_dict(row):
     item = dict(row)
-    item["genres"] = json.loads(item.pop("genres_json") or "[]")
-    item["embedded_genres"] = json.loads(item.pop("embedded_genres_json", "[]") or "[]")
+    item["genres"] = canonical_genres(json.loads(item.pop("genres_json") or "[]"))
+    item["embedded_genres"] = canonical_genres(json.loads(item.pop("embedded_genres_json", "[]") or "[]"))
     item["suggested_genres"] = json.loads(item.pop("suggested_genres_json", "[]") or "[]")
     item["lookup_evidence"] = json.loads(item.pop("lookup_evidence_json", "[]") or "[]")
     item["popularity_sources"] = json.loads(item.pop("popularity_sources_json", "[]") or "[]")

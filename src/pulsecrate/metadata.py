@@ -173,19 +173,26 @@ def ffprobe(path):
 
 
 def canonical_genres(values):
-    """Normalize separators and aliases without changing unrelated genre names."""
+    """Normalize separators, aliases, and known jammed genre pairs."""
     result = []
     seen = set()
     for value in values or []:
-        for item in re.split(r"[,;/|\x00]+", str(value)):
-            item = item.strip()
-            if re.fullmatch(r"hip[\s\-‐‑–]*hop", item, re.I):
-                item = "Hip-Hop"
-            elif re.fullmatch(r"euro[\s\-‐‑–]*dance", item, re.I):
-                item = "Euro Dance"
-            if item and item.casefold() not in seen:
-                result.append(item)
-                seen.add(item.casefold())
+        for raw_item in re.split(r"[,;/|\x00]+", str(value)):
+            raw_item = raw_item.strip()
+            if re.fullmatch(r"hip[\s\-‐‑–]*hop\s+rap", raw_item, re.I):
+                items = ["Hip-Hop", "Rap"]
+            elif re.fullmatch(r"rap\s+hip[\s\-‐‑–]*hop", raw_item, re.I):
+                items = ["Rap", "Hip-Hop"]
+            else:
+                items = [raw_item]
+            for item in items:
+                if re.fullmatch(r"hip[\s\-‐‑–]*hop", item, re.I):
+                    item = "Hip-Hop"
+                elif re.fullmatch(r"euro[\s\-‐‑–]*dance", item, re.I):
+                    item = "Euro Dance"
+                if item and item.casefold() not in seen:
+                    result.append(item)
+                    seen.add(item.casefold())
     return result
 
 
