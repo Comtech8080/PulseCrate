@@ -194,8 +194,40 @@ _GENRE_LOOKUP.update(_GENRE_ALIASES)
 _GENRE_MAX_WORDS = max(len(key.split()) for key in _GENRE_LOOKUP)
 
 
+DEFAULT_GENRE_RULES = "Pop Rock = Pop, Rock\nDance Pop = Dance, Pop\nCountry Pop = Country, Pop"
+_genre_rules = {}
+
+
+def parse_genre_rules(text):
+    if not isinstance(text, str) or len(text) > 12000:
+        raise ValueError("Genre rules must be text of at most 12000 characters")
+    rules = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        source, sep, target = line.partition("=")
+        if not sep or not source.strip() or not target.strip():
+            raise ValueError("Use one genre rule per line: Pop Rock = Pop, Rock")
+        parts = [part.strip() for part in target.split(",") if part.strip()]
+        if not parts or len(parts) > 20:
+            raise ValueError("Each rule needs 1 to 20 output genres")
+        rules[_genre_key(source)] = parts
+    return rules
+
+
+def configure_genre_rules(text):
+    global _genre_rules
+    _genre_rules = parse_genre_rules(text)
+
+
+configure_genre_rules(DEFAULT_GENRE_RULES)
+
+
 def _split_genre_label(value):
     key = _genre_key(value)
+    rules = _genre_rules
+    if key in rules:
+        return rules[key]
     if key in _GENRE_LOOKUP:
         return [_GENRE_LOOKUP[key]]
     words = key.split()
@@ -205,9 +237,10 @@ def _split_genre_label(value):
     matches = {len(words): []}
     for start in range(len(words) - 1, -1, -1):
         for end in range(min(len(words), start + _GENRE_MAX_WORDS), start, -1):
-            name = _GENRE_LOOKUP.get(" ".join(words[start:end]))
-            if name and end in matches:
-                matches[start] = [name] + matches[end]
+            phrase = " ".join(words[start:end])
+            names = rules.get(phrase) or ([_GENRE_LOOKUP[phrase]] if phrase in _GENRE_LOOKUP else [])
+            if names and end in matches:
+                matches[start] = names + matches[end]
                 break
     return matches.get(0, [value])
 

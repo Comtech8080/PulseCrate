@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .db import connect, track_dict
+from .metadata import DEFAULT_GENRE_RULES, configure_genre_rules, parse_genre_rules
 from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre, canonical_genres, ffprobe
 from .virtualdj import read_cues, write_cues
 from .genre_detection import MusicBrainzGenreDetector, is_musical_genre
@@ -95,6 +96,7 @@ class LibraryService:
             "percent": 0, "current_file": "",
             "message": "Waiting for the automatic popularity scan.",
         }
+        self.get_settings()
         self._refresh_active_drive_descriptor()
 
     @staticmethod
@@ -1232,6 +1234,7 @@ class LibraryService:
             "secondary_genre_confidence": safe_int(self.config.get("secondary_genre_confidence", 70), 70),
             "max_genres": safe_int(self.config.get("max_genres", 5), 5),
             "existing_genres": self.config.get("existing_genres", "merge"),
+            "genre_split_rules": DEFAULT_GENRE_RULES,
             "popularity_mode": self.config.get("popularity_mode", "automatic"),
             "popularity_threshold": safe_int(self.config.get("popularity_threshold", 70), 70),
             "popularity_region": self.config.get("popularity_region", "US / Canada"),
@@ -1258,6 +1261,7 @@ class LibraryService:
             result["popularity_region"] = "US / Canada"
         if result["popularity_mode"] not in {"automatic", "manual"}:
             result["popularity_mode"] = "automatic"
+        configure_genre_rules(result["genre_split_rules"])
         self.config.update(result)
         return result
 
@@ -1265,7 +1269,7 @@ class LibraryService:
         allowed = {
             "http_port",
             "genre_mode", "genre_confidence", "secondary_genre_confidence",
-            "max_genres", "existing_genres",
+            "max_genres", "existing_genres", "genre_split_rules",
             "popularity_mode", "popularity_threshold", "popularity_region",
             "active_drive_path",
             "drive_mappings",
@@ -1274,6 +1278,8 @@ class LibraryService:
             "xtendamix_email", "xtendamix_password",
             "show_update_banner",
         }
+        if "genre_split_rules" in values:
+            parse_genre_rules(values["genre_split_rules"])
         for key, value in values.items():
             if key not in allowed:
                 continue

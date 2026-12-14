@@ -91,3 +91,14 @@ class GenreTagsTest(unittest.TestCase):
                 self.assertEqual(canonical_genres([raw]), ["Pop", "R&B"])
                 self.assertEqual(track_dict({"genres_json": json.dumps([raw]),
                                              "approved": 0})["genres"], ["Pop", "R&B"])
+
+    def test_configurable_genre_rules(self):
+        from pulsecrate.metadata import canonical_genres, configure_genre_rules, DEFAULT_GENRE_RULES
+        try:
+            configure_genre_rules(DEFAULT_GENRE_RULES)
+            self.assertEqual(canonical_genres(["Pop Rock", "Dance Pop", "Country Pop"]), ["Pop", "Rock", "Dance", "Country"])
+            self.assertEqual(canonical_genres(["Classic Rock", "New Jack Swing", "Euro Dance"]), ["Classic Rock", "New Jack Swing", "Euro Dance"])
+            configure_genre_rules("Pop Rock = Pop Rock\nClassic Rock = Classic, Rock")
+            self.assertEqual(canonical_genres(["Pop Rock", "Classic Rock"]), ["Pop Rock", "Classic", "Rock"])
+        finally:
+            configure_genre_rules(DEFAULT_GENRE_RULES)
