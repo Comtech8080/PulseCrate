@@ -69,6 +69,7 @@ class ChartService:
     TOP_URL = "https://api.deezer.com/chart/0/tracks?limit=100"
     LATIN_URL = "https://api.deezer.com/chart/197/tracks?limit=100"
     INDIAN_URL = "https://api.deezer.com/chart/81/tracks?limit=100"
+    SLOW_JAM_URL = "https://wedj.com/top_slow_songs.html"
     LINE_DANCE_URL = "https://wedj.com/linedance.html"
     LATIN_REQUEST_URL = "https://wedj.com/top_latin_songs.html"
     REQUEST_URL = "https://www.djeventplanner.com/mostrequested.htm"
@@ -199,9 +200,9 @@ class ChartService:
         candidates = [(heading, self._table_tracks(rows)) for heading, rows in parser.tables]
         return [(heading, rows) for heading, rows in candidates if rows]
 
-    def _line_dance_chart(self):
+    def _line_dance_chart(self, url=None):
         parser = ChartTableParser()
-        parser.feed(self._request(self.LINE_DANCE_URL).decode("utf-8", errors="replace"))
+        parser.feed(self._request(url or self.LINE_DANCE_URL).decode("utf-8", errors="replace"))
         candidates = []
         for _, rows in parser.tables:
             tracks = []
@@ -416,7 +417,7 @@ class ChartService:
         cache = cache or self.load()
         try:
             updated = datetime.fromisoformat(cache["updated_at"])
-            return "line_dancing" not in cache.get("sources", {}) or now() - updated >= timedelta(days=1)
+            return not {"line_dancing", "slow_jams"}.issubset(cache.get("sources", {})) or now() - updated >= timedelta(days=1)
         except (KeyError, TypeError, ValueError):
             return True
 
@@ -532,6 +533,11 @@ class ChartService:
                 request_source("wedding", "first_dance", "DJ Event Planner — First Dance", "first dance"),
                 request_source("wedding", "cake_cutting", "DJ Event Planner — Cake Cutting", "cake cutting"),
                 request_source("wedding", "last_dance", "DJ Event Planner — Last Dance", "last dance"),
+            ]
+
+            sources["slow_jams"] = [
+                collect("slow_jams", "wedj", "WeDJ Top 100 slow songs and ballads", self.SLOW_JAM_URL, lambda: self._line_dance_chart(self.SLOW_JAM_URL)),
+                request_source("slow_jams", "first_dance", "DJ Event Planner First Dance", "first dance"),
             ]
 
             top = next((source["rows"] for source in sources["top100"] if source["rows"]), [])

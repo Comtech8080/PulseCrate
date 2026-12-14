@@ -78,7 +78,7 @@ class PopularityDetector:
             try:
                 cache = json.loads(self.chart_cache.read_text(encoding="utf-8"))
                 for category, sources in cache.get("sources", {}).items():
-                    if category not in {"general", "wedding", "line_dancing"} and not category.startswith("year_"):
+                    if category not in {"general", "wedding", "line_dancing", "slow_jams"} and not category.startswith("year_"):
                         continue
                     for source in sources:
                         for row in source.get("rows", []):
@@ -86,7 +86,7 @@ class PopularityDetector:
                                 rank = int(row.get("rank") or 0)
                                 if rank > 0:
                                     evidence.append((rank, source["name"]))
-                                    if category in {"general", "wedding", "line_dancing"}:
+                                    if category in {"general", "wedding", "line_dancing", "slow_jams"}:
                                         dj_score = max(dj_score or 0, max(70, 100 - min(rank - 1, 30)))
             except (OSError, ValueError, TypeError, KeyError):
                 pass

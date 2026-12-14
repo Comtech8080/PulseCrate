@@ -45,6 +45,7 @@ class App:
         self.charts.refresh_if_due()
         with self.lock:
             self.service.tag_line_dances()
+            self.service.tag_slow_jams()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -365,6 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.app.charts.refresh()
                 with self.app.lock:
                     self.app.service.tag_line_dances()
+                    self.app.service.tag_slow_jams()
                 return self.json_response(result)
             if parsed.path == "/api/charts/preview":
                 values = self.read_json()
