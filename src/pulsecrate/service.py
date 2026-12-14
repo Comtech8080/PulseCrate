@@ -1286,6 +1286,7 @@ class LibraryService:
             "xtendamix_cookie": self.config.get("xtendamix_cookie", ""),
             "xtendamix_email": self.config.get("xtendamix_email", ""),
             "xtendamix_password": self.config.get("xtendamix_password", ""),
+            "appearance": {"theme":"neon","primary":"#7c51ff","accent":"#16d5a6","density":"standard","font":14,"radius":9,"glow":35,"animations":True},
             "show_update_banner": bool(self.config.get("show_update_banner", True)),
         }
         for row in self.db.execute("SELECT key, value_json FROM settings"):
@@ -1318,8 +1319,24 @@ class LibraryService:
             "spotify_client_id", "spotify_redirect_uri",
             "xtendamix_cookie",
             "xtendamix_email", "xtendamix_password",
-            "show_update_banner", "line_dancing_auto_tag", "slow_jam_auto_tag",
+            "show_update_banner", "line_dancing_auto_tag", "slow_jam_auto_tag", "appearance",
         }
+        if "appearance" in values:
+            a = values["appearance"]
+            if not isinstance(a, dict):
+                raise ValueError("Appearance must be an object")
+            theme = a.get("theme", "neon")
+            if theme not in {"neon", "midnight", "red", "emerald", "sunset", "amoled", "light", "custom", "system"}:
+                raise ValueError("Unknown theme")
+            for color in ("primary", "accent"):
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(a.get(color, ""))):
+                    raise ValueError("Invalid theme colour")
+            if a.get("density") not in {"compact", "standard", "comfortable"}:
+                raise ValueError("Invalid interface density")
+            values["appearance"] = {"theme": theme, "primary": a["primary"], "accent": a["accent"],
+                "density": a["density"], "font": max(12, min(18, int(a.get("font", 14)))),
+                "radius": max(0, min(18, int(a.get("radius", 9)))),
+                "glow": max(0, min(100, int(a.get("glow", 35)))), "animations": bool(a.get("animations", True))}
         if "genre_split_rules" in values:
             parse_genre_rules(values["genre_split_rules"])
         for key, value in values.items():
