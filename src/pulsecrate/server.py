@@ -331,19 +331,22 @@ class Handler(BaseHTTPRequestHandler):
                 with self.app.lock:
                     duplicate = self.app.service.find_duplicate(values.get("sha256", ""))
                 return self.json_response({"duplicate": bool(duplicate), "track": duplicate})
+            if parsed.path == "/api/video/process":
+                values = self.read_json()
+                return self.json_response(self.app.service.process_library_video(int(values["track_id"]), values.get("processing")), 201)
             if parsed.path == "/api/youtube/import":
                 values = self.read_json()
                 result = self.app.service.start_youtube_download(
                     values.get("url", ""), values.get("media_type", "video"), values.get("quality", "1080p"),
                     values.get("title", ""), values.get("artist", ""), values.get("genre", ""),
-                    values.get("audio_quality", ""),
+                    values.get("audio_quality", ""), values.get("processing"),
                 )
                 return self.json_response(result, 202)
             if parsed.path == "/api/xtendamix/import":
                 values = self.read_json()
                 result = self.app.service.start_xtendamix_download(
                     values.get("video_id", ""), values.get("versions"),
-                    values.get("title", ""), values.get("artist", ""), values.get("cookie", ""), values.get("quality"),
+                    values.get("title", ""), values.get("artist", ""), values.get("cookie", ""), values.get("quality"), values.get("processing"),
                 )
                 return self.json_response(result, 202)
             if parsed.path == "/api/xtendamix/login":

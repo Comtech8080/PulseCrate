@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .db import connect, track_dict
+from .video_processing import validate_processing, process_video
 from .metadata import DEFAULT_GENRE_RULES, configure_genre_rules, parse_genre_rules
 from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre, canonical_genres, ffprobe
 from .virtualdj import read_cues, write_cues
@@ -122,12 +123,13 @@ class LibraryService:
             current = self._youtube_jobs.get(job_id, {})
             self._youtube_jobs[job_id] = {**current, **values, "updated_at": now()}
 
-    def start_youtube_download(self, url, media_type="video", quality="1080p", title=None, artist=None, genre=None, audio_quality=None):
+    def start_youtube_download(self, url, media_type="video", quality="1080p", title=None, artist=None, genre=None, audio_quality=None, processing=None):
         url = self._youtube_url(url)
         if media_type not in {"audio", "video"}:
             raise ValueError("Choose Audio or Video")
         if quality not in {"best", "1080p", "720p", "480p"}:
             raise ValueError("Choose a supported video quality")
+        processing = validate_processing(processing) if media_type == "video" else None
         audio_quality = str(audio_quality or "").strip()
         if audio_quality and audio_quality not in {"320", "256", "192", "128"}:
             raise ValueError("Choose a supported MP3 quality")
@@ -145,7 +147,7 @@ class LibraryService:
                 "created_at": now(), "updated_at": now(),
             }
         threading.Thread(target=self._run_youtube_download,
-                         args=(job_id, url, media_type, quality, title, artist, genre, audio_quality), daemon=True).start()
+                         args=(job_id, url, media_type, quality, title, artist, genre, audio_quality, processing), daemon=True).start()
         return self.youtube_download_status(job_id)
 
     def search_youtube(self, query, limit=10):
@@ -265,6 +267,9 @@ class LibraryService:
                 raise ValueError("No compatible format could be imported. " + "; ".join(failures)[-600:])
             self._set_youtube_status(job_id, stage="processing", percent=100,
                                      message="Importing into PulseCrate: checking duplicates, tags, and analysis.")
+            if processing:
+                self._set_youtube_status(job_id, stage="processing", message="Processing video; preserving original.")
+                downloaded = self._processed_video(downloaded, work, processing)
             with downloaded.open("rb") as source:
                 genres = [part.strip() for part in (genre or "").split(",") if part.strip()] or None
                 track = self.import_file(downloaded.name, source, title=title, artist=artist, genres=genres)
@@ -691,7 +696,8 @@ class LibraryService:
                     return preview
         raise ValueError(page_error or "No preview found for this exact Xtendamix video in the catalogue")
 
-    def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None, quality=None):
+    def start_xtendamix_download(self, video_id, versions=None, title=None, artist=None, cookie=None, quality=None, processing=None):
+        processing = validate_processing(processing)
         video_id = str(video_id or "").strip()
         if not re.fullmatch(r"[a-f0-9]{24}", video_id):
             raise ValueError("Paste a valid Xtendamix video ID")
@@ -721,14 +727,14 @@ class LibraryService:
                 "versions": labels, "version_stages": ["queued"] * len(labels),
                 "created_at": now(), "updated_at": now(),
             }
-            self._xtendamix_queue.append((job_id, video_id, versions, title, artist, quality))
+            self._xtendamix_queue.append((job_id, video_id, versions, title, artist, quality, processing))
             started = not self._xtendamix_queue_running
             self._xtendamix_queue_running = True
         if started:
             threading.Thread(target=self._run_xtendamix_queue, daemon=True).start()
         return self.xtendamix_download_status(job_id)
 
-    def _run_xtendamix_download(self, job_id, video_id, versions, title, artist, requested_quality=None):
+    def _run_xtendamix_download(self, job_id, video_id, versions, title, artist, requested_quality=None, processing=None):
         work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "xtendamix" / job_id
         try:
             work.mkdir(parents=True, exist_ok=False)
@@ -837,8 +843,9 @@ class LibraryService:
                 import_title = title or Path(filename).stem
                 import_title = f"{import_title} ({label})"
                 try:
-                    with destination.open("rb") as source:
-                        track = self.import_file(filename, source, title=import_title, artist=artist)
+                    processed = self._processed_video(destination, work, processing) if processing else destination
+                    with processed.open("rb") as source:
+                        track = self.import_file(processed.name, source, title=import_title, artist=artist)
                 except DuplicateMediaError as exc:
                     track = exc.track
                 if not track or track.get("missing") or not Path(track["stored_path"]).is_file() or track.get("media_type")!="video":
@@ -865,8 +872,8 @@ class LibraryService:
                 with self._xtendamix_lock:
                     if not self._xtendamix_queue:
                         break
-                    job_id, video_id, versions, title, artist, quality = self._xtendamix_queue.pop(0)
-                self._run_xtendamix_download(job_id, video_id, versions, title, artist, quality)
+                    job_id, video_id, versions, title, artist, quality, processing = self._xtendamix_queue.pop(0)
+                self._run_xtendamix_download(job_id, video_id, versions, title, artist, quality, processing)
         finally:
             with self._xtendamix_lock:
                 self._xtendamix_queue_running = False
@@ -1804,6 +1811,32 @@ class LibraryService:
         temporary.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         temporary.replace(descriptor_path)
         return info
+
+    def _processed_video(self, source, work, processing):
+        source = Path(source)
+        originals = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "video-originals"
+        originals.mkdir(parents=True, exist_ok=True)
+        # Preserve the original outside temporary job cleanup, even if processing fails.
+        saved = originals / (uuid.uuid4().hex + "_" + safe_filename(source.name))
+        shutil.copy2(source, saved)
+        output = Path(work) / (source.stem + ".processed.mp4")
+        return process_video(source, output, processing, ffprobe(source))
+
+    def process_library_video(self, track_id, options):
+        options = validate_processing(options)
+        if not options:
+            raise ValueError("Choose a processing method")
+        track = self.get_track(track_id)
+        if not track or track.get("missing") or track.get("media_type") != "video":
+            raise ValueError("Select an available library video")
+        work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "video-processing" / uuid.uuid4().hex
+        work.mkdir(parents=True)
+        try:
+            output = process_video(Path(track["stored_path"]), work / (Path(track["stored_path"]).stem + ".processed.mp4"), options, ffprobe(Path(track["stored_path"])))
+            with output.open("rb") as source:
+                return self.import_file(output.name, source, title=track["title"], artist=track["artist"], genres=track.get("genres"))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
     def get_track(self, track_id):
         row = self.db.execute("SELECT * FROM tracks WHERE id=?", (track_id,)).fetchone()
