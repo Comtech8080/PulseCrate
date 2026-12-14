@@ -77,3 +77,5 @@ body.file-drag-active::after{content:"Drop files to add them to the upload queue
 #chart-video-preview-download.preview-owned{opacity:1;cursor:default;background:#163b2a;color:#91e5b5}
 
 .brand-label{line-height:1.15;min-width:0}.brand-version{display:block;font-size:11px;font-weight:400;color:var(--muted,#9293a5);margin-top:4px;line-height:1.2}.brand-version:empty{display:none}
+
+.table-head [data-sort-direction]{cursor:pointer;user-select:none}.table-head [data-sort-direction]::after{content:" ↕";opacity:.38;font-size:.9em}.table-head [data-sort-direction="asc"]::after{content:" ▲";opacity:1;color:var(--violet,#a78bfa)}.table-head [data-sort-direction="desc"]::after{content:" ▼";opacity:1;color:var(--violet,#a78bfa)}.table-head [data-sort-direction]:focus-visible{outline:2px solid var(--violet,#a78bfa);outline-offset:2px}
