@@ -154,6 +154,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.json_response(self.app.service.genre_format_status())
         if parsed.path == "/api/popularity-scan":
             return self.json_response(self.app.service.popularity_scan_status())
+        if parsed.path == "/api/charts/decade":
+            try:
+                query = parse_qs(parsed.query)
+                return self.json_response(self.app.charts.decade_chart(query.get("decade", ["1960"])[0], query.get("refresh", ["0"])[0] == "1"))
+            except (ValueError, OSError) as exc:
+                return self.json_response({"error": str(exc)}, 400)
         if parsed.path == "/api/charts":
             result = self.app.charts.get()
             if result.get("refreshing"):

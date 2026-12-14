@@ -562,6 +562,47 @@ class ChartService:
             temporary.replace(self.path)
             return result
 
+    def decade_chart(self, decade, refresh=False):
+        decade = int(decade)
+        if decade not in range(1960, 2020, 10):
+            raise ValueError("Unsupported decade")
+        # Separate immutable-history cache avoids refetching 60 years during daily updates.
+        path = self.path.parent / f"decade-{decade}.json"
+        with self.lock:
+            try:
+                previous = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                previous = {}
+            annual = previous.get("annual", {})
+            errors = []
+            for year in range(decade, decade + 10):
+                key = str(year)
+                if annual.get(key) and not refresh:
+                    continue
+                try:
+                    annual[key] = self._annual_chart(year)
+                except Exception as exc:
+                    errors.append(f"{year}: {exc}")
+            unique = {}
+            for year in range(decade, decade + 10):
+                for row in annual.get(str(year), []):
+                    rank = row["rank"]
+                    if not 1 <= rank <= 100 or not row["title"] or not row["artist"]:
+                        continue
+                    key = (row["title"].casefold().strip(), row["artist"].casefold().strip())
+                    item = unique.setdefault(key, {**row, "chart_year": year, "points": 0, "best_rank": rank})
+                    item["points"] += 101 - rank
+                    item["best_rank"] = min(item["best_rank"], rank)
+            rows = sorted(unique.values(), key=lambda x: (-x["points"], x["best_rank"], x["chart_year"], x["title"].casefold()))[:1000]
+            for index, row in enumerate(rows, 1):
+                row["rank"] = index
+            result = {"key": "billboard_decade", "name": f"PulseCrate {decade}s ranking (Billboard US year-end points)", "url": self.annual_url(decade), "rows": rows, "years_loaded": len([y for y in annual.values() if y]), "errors": errors}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"annual": annual}, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(path)
+            return result
+
     def get(self):
         cache = self.load()
         if not cache:
