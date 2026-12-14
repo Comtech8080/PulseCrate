@@ -135,7 +135,7 @@ class LibraryService:
         artist = str(artist or "").strip()[:200] or None
         genre = str(genre or "").strip()[:200] or None
         with self._youtube_lock:
-            if any(job.get("stage") in {"queued", "downloading", "processing"} for job in self._youtube_jobs.values()):
+            if any(job.get("stage") in {"queued", "downloading", "processing", "merging", "converting"} for job in self._youtube_jobs.values()):
                 raise ValueError("Another YouTube import is already running")
             job_id = uuid.uuid4().hex
             self._youtube_jobs[job_id] = {
@@ -186,45 +186,83 @@ class LibraryService:
         work = Path(self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent) / "youtube" / job_id
         try:
             work.mkdir(parents=True, exist_ok=False)
-            command = ["yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--max-filesize", "20G",
-                       "--socket-timeout", "30", "--progress-template", "download:%(progress._percent_str)s",
-                       "--progress-template", "postprocess:%(progress._percent_str)s",
-                       "--extractor-args", "youtube:player_client=android",
-                       "--output", str(work / "%(title).180B [%(id)s].%(ext)s")]
-            if media_type == "audio":
-                command += ["--extract-audio", "--audio-format", "mp3", "--audio-quality", f"{audio_quality or '320'}K"]
+            base = ["yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--max-filesize", "20G",
+                    "--socket-timeout", "30", "--retries", "2", "--fragment-retries", "2",
+                    "--progress-template", "download:%(progress._percent_str)s",
+                    "--progress-template", "postprocess:%(progress._percent_str)s"]
+            # Let yt-dlp select its supported default client. Do not force Android.
+            if media_type == "video":
+                cap = {"1080p": 1080, "720p": 720, "480p": 480}.get(quality)
+                heights = [h for h in (1080, 720, 480, 360, 240, 144) if cap is None or h <= cap]
+                attempts = [(f"{h}p or lower", f"bv*[height<={h}]+ba/b[height<={h}]") for h in heights]
+                if cap is None:
+                    attempts.insert(0, ("Best available", "bv*+ba/b"))
+                attempts.append(("Any compatible video", "bv*+ba/b"))
             else:
-                height = {"1080p": 1080, "720p": 720, "480p": 480}.get(quality)
-                selector = f"bv*[height<={height}]+ba/b[height<={height}]" if height else "bv*+ba/b"
-                command += ["--format", selector, "--merge-output-format", "mp4"]
-            command.append(url)
-            self._set_youtube_status(job_id, stage="downloading", percent=0, message="Starting the YouTube download.")
-            convert_stage = "merging" if media_type == "video" else "converting"
-            convert_label = "Merging video and audio" if media_type == "video" else "Converting to MP3"
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            output_lines = []
-            for line in process.stdout or []:
-                line = line.strip()
-                output_lines.append(line)
-                postprocess = re.search(r"postprocess:\s*([0-9.]+)%", line)
-                download = re.search(r"download:\s*([0-9.]+)%", line)
-                if postprocess:
-                    percent = max(0, min(99, float(postprocess.group(1))))
-                    self._set_youtube_status(job_id, stage=convert_stage, percent=percent,
-                                             message=f"{convert_label}: {percent:.0f}%")
-                elif download:
-                    percent = max(0, min(99, float(download.group(1))))
-                    self._set_youtube_status(job_id, stage="downloading", percent=percent,
-                                             message=f"Downloading from YouTube: {percent:.0f}%")
-                elif re.search(r"\[(ExtractAudio|Merger|VideoConvertor|FixupM4a|FixupM3u8|Metadata|EmbedThumbnail|FFmpeg)", line):
-                    self._set_youtube_status(job_id, stage=convert_stage, message=convert_label + "…")
-            if process.wait():
-                detail = next((line for line in reversed(output_lines) if line), "YouTube download failed")
-                raise ValueError(detail[-300:])
-            files = [item for item in work.iterdir() if item.is_file() and item.suffix.lower() in ALL_EXTENSIONS]
-            if len(files) != 1:
-                raise ValueError("YouTube did not return one supported media file")
-            downloaded = files[0]
+                attempts = [("Best audio", "ba"), ("Alternative audio", "ba[ext=m4a]/ba[ext=webm]"),
+                            ("Audio from video", "b")]
+            def run(command, label):
+                process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                lines = []
+                for line in process.stdout or []:
+                    line = line.strip()
+                    lines = (lines + [line])[-30:]
+                    download = re.search(r"download:\s*([0-9.]+)%", line)
+                    postprocess = re.search(r"postprocess:\s*([0-9.]+)%", line)
+                    if download:
+                        percent = max(0, min(99, float(download.group(1))))
+                        self._set_youtube_status(job_id, stage="downloading", percent=percent,
+                                                 message=f"{label}: {percent:.0f}%")
+                    elif postprocess or re.search(r"\[(Merger|VideoConvertor|ExtractAudio|FFmpeg)", line):
+                        self._set_youtube_status(job_id, stage="merging", message="Merging video and audio.")
+                return process.wait(), "\n".join(lines)
+            downloaded = None
+            failures = []
+            for index, (label, selector) in enumerate(attempts, 1):
+                attempt_dir = work / str(index)
+                attempt_dir.mkdir()
+                self._set_youtube_status(job_id, stage="downloading", percent=0,
+                                         message=f"Attempt {index}/{len(attempts)}: {label}.")
+                command = base + ["--output", str(attempt_dir / "%(title).180B [%(id)s].%(ext)s"),
+                                  "--format", selector]
+                if media_type == "video":
+                    command += ["--merge-output-format", "mp4"]
+                code, detail = run(command + [url], label)
+                if code:
+                    failures.append(f"{label}: {detail[-300:]}")
+                    # Format alternatives do not resolve access restrictions or network failures.
+                    if not re.search(r"requested format|no video formats|no suitable formats|format.*not available|no audio formats", detail, re.I):
+                        raise ValueError(detail[-400:] or "Download failed.")
+                    continue
+                files = [f for f in attempt_dir.iterdir() if f.is_file() and f.suffix.lower() in ALL_EXTENSIONS]
+                if len(files) != 1:
+                    failures.append(f"{label}: no single supported media file")
+                    continue
+                candidate = files[0]
+                if media_type == "video":
+                    if candidate.suffix.lower() not in VIDEO_EXTENSIONS:
+                        failures.append(f"{label}: no supported video file")
+                        continue
+                    downloaded = candidate
+                    break
+                self._set_youtube_status(job_id, stage="converting", percent=0,
+                                         message="Converting downloaded audio to MP3.")
+                output = candidate.with_name(candidate.stem + ".converted.mp3")
+                bitrate = audio_quality or "320"
+                for extra in ([], ["-ac", "2", "-ar", "44100"]):
+                    result = subprocess.run(["ffmpeg", "-nostdin", "-y", "-i", str(candidate),
+                                             "-vn", "-map", "0:a:0", "-c:a", "libmp3lame",
+                                             "-b:a", bitrate + "k"] + extra + [str(output)],
+                                            capture_output=True, text=True, timeout=600)
+                    if result.returncode == 0 and output.is_file() and output.stat().st_size:
+                        downloaded = output
+                        break
+                    output.unlink(missing_ok=True)
+                    failures.append(f"MP3 conversion: {result.stderr[-250:]}")
+                if downloaded:
+                    break
+            if downloaded is None:
+                raise ValueError("No compatible format could be imported. " + "; ".join(failures)[-600:])
             self._set_youtube_status(job_id, stage="processing", percent=100,
                                      message="Importing into PulseCrate: checking duplicates, tags, and analysis.")
             with downloaded.open("rb") as source:
