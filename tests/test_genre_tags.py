@@ -55,3 +55,28 @@ class GenreTagsTest(unittest.TestCase):
         from pulsecrate.metadata import canonical_genres
         self.assertEqual(canonical_genres(["EuroDance", "euro-dance", "EURO DANCE", "Pop"]), ["Euro Dance", "Pop"])
         self.assertEqual(canonical_genres(["Euro Dance Classics"]), ["Euro Dance Classics"])
+
+    def test_combined_known_genres(self):
+        from pulsecrate.metadata import canonical_genres
+        cases = [
+            ("R&B New Jack Swing", ["R&B", "New Jack Swing"]),
+            ("Pop Dance", ["Pop", "Dance"]),
+            ("Country Country Rock", ["Country", "Country Rock"]),
+            ("Hip-Hop R&B Soul", ["Hip-Hop", "R&B", "Soul"]),
+            ("Classic Rock", ["Classic Rock"]),
+            ("Deep House New Jack Swing", ["Deep House", "New Jack Swing"]),
+            ("Unknown Rock Genre", ["Unknown Rock Genre"]),
+            ("R&B New Jack Swing, R&B", ["R&B", "New Jack Swing"]),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(canonical_genres(raw), expected)
+
+    def test_combined_genres_on_write(self):
+        class Media(dict):
+            tags = True
+            def save(self): pass
+        media = Media()
+        with mock_mutagen(media):
+            write_audio_tags("song.mp3", {"genres": ["R&B New Jack Swing"]})
+            self.assertEqual(media["genre"], ["R&B, New Jack Swing"])

@@ -172,25 +172,55 @@ def ffprobe(path):
         return {}
 
 
+# Only split when every word is covered by recognized genres. Unknown labels
+# and recognized multi-word genres remain intact.
+_GENRE_NAMES = ["Hip-Hop","Hip Hop Soul","Euro Dance","New Jack Swing","R&B","Rhythm and Blues","Pop","Dance","Rap","Soul","Country","Country Rock","Classic Rock","Rock","Hard Rock","Soft Rock","Alternative Rock","Indie Rock","Punk Rock","Pop Rock","Dance Pop","Synth Pop","Electro Pop","House","Deep House","Tech House","Progressive House","Garage House","Future House","Tropical House","Techno","Trance","Progressive Trance","EDM","Disco","Nu Disco","Funk","Jazz","Blues","Reggae","Dancehall","Reggaeton","Latin","Latin Pop","Salsa","Bachata","Merengue","Afrobeats","Afro House","Amapiano","Gospel","Classical","Metal","Heavy Metal","Folk","Indie","Alternative","Electronic","Dubstep","Drum and Bass","UK Garage","Trap","Boom Bap","Motown","Contemporary R&B","Alternative R&B","Neo Soul","Smooth Jazz","Bluegrass","Country Pop","Rock and Roll","Rockabilly","K-Pop","J-Pop","French Pop","World","Industrial","Ambient","Chillout","Breakbeat","Electro","Freestyle","Dance Rock","Southern Rock","Glam Rock","Grunge","Emo","Ska","Punk","Latin House","Progressive Rock","Acid Jazz","Acid House","Hard Dance","Hardstyle","Happy Hardcore","Soca","Calypso","Cumbia","Brazilian Funk"]
+_GENRE_ALIASES = {"hip hop": "Hip-Hop", "hiphop": "Hip-Hop",
+                  "eurodance": "Euro Dance", "r & b": "R&B", "rnb": "R&B"}
+
+
+def _genre_key(value):
+    return re.sub(r"\s+", " ", re.sub(r"[‐‑–—-]", " ", value.strip())).casefold()
+
+
+_GENRE_LOOKUP = {_genre_key(name): name for name in _GENRE_NAMES}
+_GENRE_LOOKUP.update(_GENRE_ALIASES)
+_GENRE_MAX_WORDS = max(len(key.split()) for key in _GENRE_LOOKUP)
+
+
+def _split_genre_label(value):
+    key = _genre_key(value)
+    if key in _GENRE_LOOKUP:
+        return [_GENRE_LOOKUP[key]]
+    words = key.split()
+    # Dynamic programming, longest recognized phrase first, with full coverage.
+    if len(words) > 64:
+        return [value]
+    matches = {len(words): []}
+    for start in range(len(words) - 1, -1, -1):
+        for end in range(min(len(words), start + _GENRE_MAX_WORDS), start, -1):
+            name = _GENRE_LOOKUP.get(" ".join(words[start:end]))
+            if name and end in matches:
+                matches[start] = [name] + matches[end]
+                break
+    return matches.get(0, [value])
+
+
 def canonical_genres(values):
-    """Normalize separators, aliases, and known jammed genre pairs."""
+    """Normalize separators, known aliases and fully recognized combined genres."""
     result = []
     seen = set()
+    if isinstance(values, str):
+        values = [values]
     for value in values or []:
-        for raw_item in re.split(r"[,;/|\x00]+", str(value)):
+        if not isinstance(value, str):
+            continue
+        for raw_item in re.split(r"[,;/|\x00]+", value):
             raw_item = raw_item.strip()
-            if re.fullmatch(r"hip[\s\-‐‑–]*hop\s+rap", raw_item, re.I):
-                items = ["Hip-Hop", "Rap"]
-            elif re.fullmatch(r"rap\s+hip[\s\-‐‑–]*hop", raw_item, re.I):
-                items = ["Rap", "Hip-Hop"]
-            else:
-                items = [raw_item]
-            for item in items:
-                if re.fullmatch(r"hip[\s\-‐‑–]*hop", item, re.I):
-                    item = "Hip-Hop"
-                elif re.fullmatch(r"euro[\s\-‐‑–]*dance", item, re.I):
-                    item = "Euro Dance"
-                if item and item.casefold() not in seen:
+            if not raw_item:
+                continue
+            for item in _split_genre_label(raw_item):
+                if item.casefold() not in seen:
                     result.append(item)
                     seen.add(item.casefold())
     return result

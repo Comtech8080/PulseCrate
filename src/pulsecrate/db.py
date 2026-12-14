@@ -75,7 +75,16 @@ def track_dict(row):
     item = dict(row)
     item["genres"] = canonical_genres(json.loads(item.pop("genres_json") or "[]"))
     item["embedded_genres"] = canonical_genres(json.loads(item.pop("embedded_genres_json", "[]") or "[]"))
-    item["suggested_genres"] = json.loads(item.pop("suggested_genres_json", "[]") or "[]")
+    suggestions = json.loads(item.pop("suggested_genres_json", "[]") or "[]")
+    item["suggested_genres"] = []
+    seen_suggestions = set()
+    for suggestion in suggestions:
+        if not isinstance(suggestion, dict):
+            continue
+        for name in canonical_genres([suggestion.get("name")]):
+            if name.casefold() not in seen_suggestions:
+                item["suggested_genres"].append({**suggestion, "name": name})
+                seen_suggestions.add(name.casefold())
     item["lookup_evidence"] = json.loads(item.pop("lookup_evidence_json", "[]") or "[]")
     item["popularity_sources"] = json.loads(item.pop("popularity_sources_json", "[]") or "[]")
     item["existing_cues"] = _cue_list(item.pop("existing_cues_json", "[]"))
