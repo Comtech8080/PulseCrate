@@ -36,10 +36,15 @@ class App:
         self.spotify = SpotifyService(config.get("data_dir") or Path(config["incoming_dir"]).parent)
         self.voice = VoiceStudio(config)
         self.lock = threading.RLock()
-        threading.Thread(target=self.charts.refresh_if_due, daemon=True).start()
+        threading.Thread(target=self.refresh_charts_and_tags, daemon=True).start()
         self.service.start_bpm_scan()
         self.service.start_popularity_scan()
         threading.Thread(target=self.service.analyze_existing_cues, daemon=True).start()
+
+    def refresh_charts_and_tags(self):
+        self.charts.refresh_if_due()
+        with self.lock:
+            self.service.tag_line_dances()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -151,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/charts":
             result = self.app.charts.get()
             if result.get("refreshing"):
-                threading.Thread(target=self.app.charts.refresh_if_due, daemon=True).start()
+                threading.Thread(target=self.app.refresh_charts_and_tags, daemon=True).start()
             return self.json_response(result)
         if parsed.path == "/api/charts/preview-audio":
             url = parse_qs(parsed.query).get("url", [""])[0]
@@ -357,7 +362,10 @@ class Handler(BaseHTTPRequestHandler):
                 values = self.read_json()
                 return self.json_response({"results": self.app.service.search_youtube(values.get("query", ""))})
             if parsed.path == "/api/charts/refresh":
-                return self.json_response(self.app.charts.refresh())
+                result = self.app.charts.refresh()
+                with self.app.lock:
+                    self.app.service.tag_line_dances()
+                return self.json_response(result)
             if parsed.path == "/api/charts/preview":
                 values = self.read_json()
                 preview = self.app.charts.preview(values.get("artist", ""), values.get("title", ""))

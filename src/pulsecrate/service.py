@@ -71,7 +71,7 @@ class LibraryService:
         self.package_archive_dir = self.update_dir / "archive"
         self.package_archive_dir.mkdir(parents=True, exist_ok=True)
         self.genre_detector = genre_detector or MusicBrainzGenreDetector()
-        self.popularity_detector = popularity_detector or PopularityDetector()
+        self.popularity_detector = popularity_detector or PopularityDetector(chart_cache=Path(data_dir) / "chart-cache.json")
         self._bpm_scan_lock = threading.Lock()
         self._bpm_scan_status = {
             "stage": "idle", "total": 0, "processed": 0, "detected": 0,
@@ -1236,6 +1236,7 @@ class LibraryService:
             "existing_genres": self.config.get("existing_genres", "merge"),
             "genre_split_rules": DEFAULT_GENRE_RULES,
             "popularity_mode": self.config.get("popularity_mode", "automatic"),
+            "line_dancing_auto_tag": True,
             "popularity_threshold": safe_int(self.config.get("popularity_threshold", 70), 70),
             "popularity_region": self.config.get("popularity_region", "US / Canada"),
             "active_drive_path": self.config.get("active_drive_path", ""),
@@ -1276,7 +1277,7 @@ class LibraryService:
             "spotify_client_id", "spotify_redirect_uri",
             "xtendamix_cookie",
             "xtendamix_email", "xtendamix_password",
-            "show_update_banner",
+            "show_update_banner", "line_dancing_auto_tag",
         }
         if "genre_split_rules" in values:
             parse_genre_rules(values["genre_split_rules"])
@@ -1289,7 +1290,7 @@ class LibraryService:
                 value = max(0, min(100, int(value)))
             if key == "max_genres":
                 value = max(1, min(20, int(value)))
-            if key == "show_update_banner":
+            if key in {"show_update_banner", "line_dancing_auto_tag"}:
                 value = bool(value)
             if key == "http_port":
                 value = int(value)
@@ -1902,7 +1903,8 @@ class LibraryService:
                 database_path = self.db.execute("PRAGMA database_list").fetchone()[2]
             database = connect(database_path)
             rows = database.execute(
-                "SELECT id, title, artist FROM tracks WHERE popularity_checked_at IS NULL ORDER BY id"
+                "SELECT id, title, artist FROM tracks WHERE COALESCE(popularity_manual,0)=0 AND (popularity_checked_at IS NULL OR (popularity_status=\'unknown\' AND popularity_checked_at < ?)) ORDER BY id",
+                ((datetime.now(timezone.utc) - timedelta(days=7)).isoformat(),)
             ).fetchall()
             total = len(rows)
             self._popularity_scan_status = {
@@ -2046,6 +2048,52 @@ class LibraryService:
         finally:
             database.close()
 
+    @staticmethod
+    def _line_dance_key(artist, title):
+        from .genre_detection import clean_artist, clean_title
+        def key(value):
+            return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+        return key(clean_artist(artist)), key(clean_title(title))
+
+    def line_dance_keys(self):
+        if not self.get_settings().get("line_dancing_auto_tag", True):
+            return set()
+        try:
+            data_dir = self.config.get("data_dir") or Path(self.config["incoming_dir"]).parent
+            cache = json.loads((Path(data_dir) / "chart-cache.json").read_text(encoding="utf-8"))
+            return {self._line_dance_key(row["artist"], row["title"])
+                    for source in cache.get("sources", {}).get("line_dancing", [])
+                    for row in source.get("rows", []) if row.get("artist") and row.get("title")}
+        except (OSError, ValueError, KeyError, TypeError):
+            return set()
+
+    def tag_line_dances(self):
+        keys = self.line_dance_keys()
+        if not keys or self.config.get("disconnected_drive_path"):
+            return 0
+        count = 0
+        for row in self.db.execute("SELECT id, artist, title, stored_path, genres_json, embedded_genres_json FROM tracks").fetchall():
+            if self._line_dance_key(row["artist"], row["title"]) not in keys:
+                continue
+            path = Path(row["stored_path"])
+            if not path.is_file():
+                continue
+            genres = canonical_genres(json.loads(row["genres_json"] or "[]"))
+            if "Line Dancing" in genres:
+                continue
+            genres = canonical_genres(genres + ["Line Dancing"])
+            try:
+                embedded = canonical_genres(json.loads(row["embedded_genres_json"] or "[]") + ["Line Dancing"])
+                if not write_audio_tags(path, {"genres": embedded}):
+                    continue
+                self.db.execute("UPDATE tracks SET genres_json=?, embedded_genres_json=?, updated_at=? WHERE id=?",
+                                (json.dumps(genres), json.dumps(embedded), now(), row["id"]))
+                self.db.commit()
+                count += 1
+            except Exception:
+                self.db.rollback()
+        return count
+
     def import_file(self, filename, source, title=None, artist=None, genres=None):
         extension = Path(filename).suffix.lower()
         if extension not in ALL_EXTENSIONS:
@@ -2080,6 +2128,9 @@ class LibraryService:
         final_genres = canonical_genres(genres if genres is not None else [genre for genre in embedded_genres if is_musical_genre(genre)])
         final_title = (title or metadata["title"]).strip()[:300] or "Untitled"
         final_artist = (artist or metadata["artist"]).strip()[:200] or "Unknown Artist"
+        line_dance = self._line_dance_key(final_artist, final_title) in self.line_dance_keys()
+        if line_dance:
+            final_genres = canonical_genres(final_genres + ["Line Dancing"])
         decade = self.decade(metadata["year"])
         try:
             cursor = self.db.execute(
@@ -2120,7 +2171,7 @@ class LibraryService:
                 tags["title"] = final_title
             if artist:
                 tags["artist"] = final_artist
-            if genres is not None:
+            if genres is not None or line_dance:
                 tags["genres"] = final_genres
             if tags:
                 write_audio_tags(track["stored_path"], tags)

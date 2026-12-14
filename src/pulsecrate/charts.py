@@ -69,6 +69,7 @@ class ChartService:
     TOP_URL = "https://api.deezer.com/chart/0/tracks?limit=100"
     LATIN_URL = "https://api.deezer.com/chart/197/tracks?limit=100"
     INDIAN_URL = "https://api.deezer.com/chart/81/tracks?limit=100"
+    LINE_DANCE_URL = "https://wedj.com/linedance.html"
     LATIN_REQUEST_URL = "https://wedj.com/top_latin_songs.html"
     REQUEST_URL = "https://www.djeventplanner.com/mostrequested.htm"
     REQUEST_SOURCE = "DJ Event Planner"
@@ -197,6 +198,21 @@ class ChartService:
         parser.feed(self._request(self.REQUEST_URL).decode("utf-8", errors="replace"))
         candidates = [(heading, self._table_tracks(rows)) for heading, rows in parser.tables]
         return [(heading, rows) for heading, rows in candidates if rows]
+
+    def _line_dance_chart(self):
+        parser = ChartTableParser()
+        parser.feed(self._request(self.LINE_DANCE_URL).decode("utf-8", errors="replace"))
+        candidates = []
+        for _, rows in parser.tables:
+            tracks = []
+            for row in rows:
+                if len(row) >= 3 and row[0].isdigit() and row[1] and row[2]:
+                    tracks.append({"rank": int(row[0]), "title": row[1], "artist": row[2]})
+            if tracks:
+                candidates.append(tracks)
+        if not candidates:
+            raise ValueError("Line dancing chart returned no tracks")
+        return max(candidates, key=len)[:100]
 
     def _latin_request_chart(self):
         parser = ChartTableParser()
@@ -400,7 +416,7 @@ class ChartService:
         cache = cache or self.load()
         try:
             updated = datetime.fromisoformat(cache["updated_at"])
-            return now() - updated >= timedelta(days=1)
+            return "line_dancing" not in cache.get("sources", {}) or now() - updated >= timedelta(days=1)
         except (KeyError, TypeError, ValueError):
             return True
 
@@ -430,6 +446,7 @@ class ChartService:
             current_year = now().year
             sources = {}
 
+            sources["line_dancing"] = [collect("line_dancing", "wedj", "WeDJ wedding line dance requests", self.LINE_DANCE_URL, self._line_dance_chart)]
             sources["top100"] = [
                 collect("top100", "deezer", "Deezer Charts", self.TOP_URL, self._top_chart),
                 collect("top100", "itunes", "iTunes Top 100 (US)", self.itunes_url("us"), lambda: self._itunes_chart("us")),

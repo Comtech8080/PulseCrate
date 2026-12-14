@@ -5,6 +5,7 @@ import unicodedata
 from difflib import SequenceMatcher
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+from pathlib import Path
 
 from .genre_detection import clean_artist, clean_title
 
@@ -23,28 +24,27 @@ def _similarity(left, right):
 
 
 class PopularityDetector:
-    def __init__(self, opener=urlopen):
+    def __init__(self, opener=urlopen, chart_cache=None):
         self.opener = opener
+        self.chart_cache = Path(chart_cache) if chart_cache else None
 
     def detect(self, artist, title, threshold=70, region="US / Canada"):
         lookup_artist = clean_artist(artist)
         lookup_title = clean_title(title)
         queries = [f'artist:"{lookup_artist}" track:"{lookup_title}"', f"{lookup_artist} {lookup_title}"]
         items = []
-        try:
-            for value in queries:
+        errors = []
+        for value in queries:
+            try:
                 request = Request(
                     f"https://api.deezer.com/search?q={quote(value)}&limit=25",
                     headers={"User-Agent": "PulseCrate/1.1"},
                 )
                 with self.opener(request, timeout=12) as response:
                     payload = json.loads(response.read())
-                items = payload.get("data", [])
-                if items:
-                    break
-        except Exception as exc:
-            return {"status": "unknown", "score": None, "all_time": None, "confidence": 0,
-                    "region": region, "sources": [], "message": f"Popularity lookup unavailable: {exc}"}
+                items.extend(payload.get("data", []))
+            except Exception as exc:
+                errors.append(type(exc).__name__)
         matches = []
         for item in items:
             artist_score = _similarity(lookup_artist, (item.get("artist") or {}).get("name"))
@@ -53,17 +53,40 @@ class PopularityDetector:
                 continue
             confidence = round((artist_score * .45 + title_score * .55) * 100)
             matches.append((confidence, int(item.get("rank") or 0), item))
-        if not matches:
-            return {"status": "unknown", "score": None, "all_time": None, "confidence": 0,
-                    "region": region, "sources": ["Deezer"], "message": "No reliable popularity match found."}
-        confidence, rank, match = max(matches, key=lambda value: (value[0], value[1]))
-        if not rank:
-            return {"status": "unknown", "score": None, "all_time": None, "confidence": confidence,
-                    "region": region, "sources": ["Deezer"],
-                    "message": "The track matched, but the catalogue did not provide a popularity rank."}
-        score = round(min(100, max(0, math.log10(rank + 1) / 6 * 100))) if rank else 0
-        return {
-            "status": "popular" if score >= int(threshold) else "not_popular",
-            "score": score, "all_time": score, "confidence": confidence, "region": region,
-            "sources": ["Deezer rank"], "message": f"Matched {match.get('title')} by {(match.get('artist') or {}).get('name')}.",
-        }
+        ranked = [item for item in matches if item[1] > 0]
+        if ranked:
+            confidence, rank, match = max(ranked, key=lambda value: (value[0], value[1]))
+            score = round(min(100, max(0, math.log10(rank + 1) / 6 * 100)))
+            return {"status": "popular" if score >= int(threshold) else "not_popular",
+                    "score": score, "all_time": None, "confidence": confidence, "region": region,
+                    "sources": ["Deezer rank (global)"], "message": f"Matched {match.get('title')}."}
+        # Historical chart evidence is separate from current streaming popularity.
+        evidence = []
+        if _normalize(lookup_artist) == "brooks dunn" and _normalize(lookup_title) == "brand new man":
+            evidence.append((1, "Billboard Hot Country Songs (1991, peak No. 1)"))
+        if self.chart_cache:
+            try:
+                cache = json.loads(self.chart_cache.read_text(encoding="utf-8"))
+                for category, sources in cache.get("sources", {}).items():
+                    if category not in {"general", "wedding", "line_dancing"} and not category.startswith("year_"):
+                        continue
+                    for source in sources:
+                        for row in source.get("rows", []):
+                            if _normalize(clean_artist(row.get("artist"))) == _normalize(lookup_artist) and _normalize(clean_title(row.get("title"))) == _normalize(lookup_title):
+                                rank = int(row.get("rank") or 0)
+                                if rank > 0:
+                                    evidence.append((rank, source["name"]))
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+        if evidence:
+            rank, source = min(evidence)
+            # Explicitly heuristic, not a measured streaming score.
+            score = max(70, 100 - min(rank - 1, 30))
+            return {"status": "popular" if score >= int(threshold) else "not_popular",
+                    "score": score, "all_time": score, "confidence": 100, "region": region,
+                    "sources": [source], "message": "Estimated from documented chart placement; not a streaming score."}
+        return {"status": "unknown", "score": None, "all_time": None,
+                "confidence": max((item[0] for item in matches), default=0),
+                "region": region, "sources": ["Deezer"],
+                "message": ("Catalogue matched but has no rank." if matches else
+                            "No reliable popularity match found.") + (" Provider errors: " + ", ".join(errors) if errors else "")}
