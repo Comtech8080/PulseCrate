@@ -80,3 +80,14 @@ class GenreTagsTest(unittest.TestCase):
         with mock_mutagen(media):
             write_audio_tags("song.mp3", {"genres": ["R&B New Jack Swing"]})
             self.assertEqual(media["genre"], ["R&B, New Jack Swing"])
+
+    def test_pop_rb_and_invisible_separators(self):
+        from pulsecrate.metadata import canonical_genres
+        from pulsecrate.db import track_dict
+        import json
+        for raw in ("Pop R&B", "Pop\u00a0R&B", "Pop\u200bR&B",
+                    "Pop R & B", "Pop\u202fR＆B", "Pop\u200e R&B"):
+            with self.subTest(raw=raw):
+                self.assertEqual(canonical_genres([raw]), ["Pop", "R&B"])
+                self.assertEqual(track_dict({"genres_json": json.dumps([raw]),
+                                             "approved": 0})["genres"], ["Pop", "R&B"])

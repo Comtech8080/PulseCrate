@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+import unicodedata
 from array import array
 from pathlib import Path
 from statistics import median
@@ -176,11 +177,16 @@ def ffprobe(path):
 # and recognized multi-word genres remain intact.
 _GENRE_NAMES = ["Hip-Hop","Hip Hop Soul","Euro Dance","New Jack Swing","R&B","Rhythm and Blues","Pop","Dance","Rap","Soul","Country","Country Rock","Classic Rock","Rock","Hard Rock","Soft Rock","Alternative Rock","Indie Rock","Punk Rock","Pop Rock","Dance Pop","Synth Pop","Electro Pop","House","Deep House","Tech House","Progressive House","Garage House","Future House","Tropical House","Techno","Trance","Progressive Trance","EDM","Disco","Nu Disco","Funk","Jazz","Blues","Reggae","Dancehall","Reggaeton","Latin","Latin Pop","Salsa","Bachata","Merengue","Afrobeats","Afro House","Amapiano","Gospel","Classical","Metal","Heavy Metal","Folk","Indie","Alternative","Electronic","Dubstep","Drum and Bass","UK Garage","Trap","Boom Bap","Motown","Contemporary R&B","Alternative R&B","Neo Soul","Smooth Jazz","Bluegrass","Country Pop","Rock and Roll","Rockabilly","K-Pop","J-Pop","French Pop","World","Industrial","Ambient","Chillout","Breakbeat","Electro","Freestyle","Dance Rock","Southern Rock","Glam Rock","Grunge","Emo","Ska","Punk","Latin House","Progressive Rock","Acid Jazz","Acid House","Hard Dance","Hardstyle","Happy Hardcore","Soca","Calypso","Cumbia","Brazilian Funk"]
 _GENRE_ALIASES = {"hip hop": "Hip-Hop", "hiphop": "Hip-Hop",
-                  "eurodance": "Euro Dance", "r & b": "R&B", "rnb": "R&B"}
+                  "eurodance": "Euro Dance", "r&b": "R&B", "rnb": "R&B", "r & b": "R&B"}
 
 
 def _genre_key(value):
-    return re.sub(r"\s+", " ", re.sub(r"[‐‑–—-]", " ", value.strip())).casefold()
+    value = unicodedata.normalize("NFKC", value)
+    value = re.sub(r"[\u200b\u200c\u200d\u2060\ufeff]", " ", value)
+    value = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", value)
+    value = re.sub(r"[‐‑–—-]", " ", value)
+    value = re.sub(r"\s*&\s*", "&", value)
+    return re.sub(r"\s+", " ", value).strip().casefold()
 
 
 _GENRE_LOOKUP = {_genre_key(name): name for name in _GENRE_NAMES}
