@@ -71,7 +71,7 @@ class LibraryService:
         self.package_archive_dir = self.update_dir / "archive"
         self.package_archive_dir.mkdir(parents=True, exist_ok=True)
         self.genre_detector = genre_detector or MusicBrainzGenreDetector()
-        self.popularity_detector = popularity_detector or PopularityDetector(chart_cache=Path(data_dir) / "chart-cache.json")
+        self.popularity_detector = popularity_detector or PopularityDetector(chart_cache=Path(data_dir) / "chart-cache.json", settings=self.config)
         self._bpm_scan_lock = threading.Lock()
         self._bpm_scan_status = {
             "stage": "idle", "total": 0, "processed": 0, "detected": 0,
@@ -1236,6 +1236,7 @@ class LibraryService:
             "existing_genres": self.config.get("existing_genres", "merge"),
             "genre_split_rules": DEFAULT_GENRE_RULES,
             "popularity_mode": self.config.get("popularity_mode", "automatic"),
+            "lastfm_api_key": "", "popularity_deezer": True, "popularity_lastfm": True, "popularity_charts": True, "popularity_identity": True,
             "line_dancing_auto_tag": True,
             "popularity_threshold": safe_int(self.config.get("popularity_threshold", 70), 70),
             "popularity_region": self.config.get("popularity_region", "US / Canada"),
@@ -1272,6 +1273,7 @@ class LibraryService:
             "genre_mode", "genre_confidence", "secondary_genre_confidence",
             "max_genres", "existing_genres", "genre_split_rules",
             "popularity_mode", "popularity_threshold", "popularity_region",
+            "lastfm_api_key", "popularity_deezer", "popularity_lastfm", "popularity_charts", "popularity_identity",
             "active_drive_path",
             "drive_mappings",
             "spotify_client_id", "spotify_redirect_uri",
@@ -1330,7 +1332,7 @@ class LibraryService:
             temporary_path = runtime_path.with_suffix(".tmp")
             temporary_path.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
             temporary_path.replace(runtime_path)
-        self.audit("settings.updated", None, values)
+        self.audit("settings.updated", None, {k: ("[redacted]" if k == "lastfm_api_key" else v) for k,v in values.items()})
         return self.get_settings()
 
     @staticmethod
@@ -1882,14 +1884,14 @@ class LibraryService:
     def bpm_scan_status(self):
         return dict(self._bpm_scan_status)
 
-    def analyze_existing_popularity(self):
+    def analyze_existing_popularity(self, force=False):
         """Backfill online popularity for tracks that have never been checked."""
         if not self._popularity_scan_lock.acquire(blocking=False):
             return
         database = None
         try:
             settings = self.get_settings()
-            if settings["popularity_mode"] != "automatic":
+            if settings["popularity_mode"] != "automatic" and not force:
                 self._popularity_scan_status.update({
                     "stage": "idle", "total": 0, "processed": 0, "checked": 0, "failed": 0,
                     "percent": 0, "current_file": "",
@@ -1903,8 +1905,8 @@ class LibraryService:
                 database_path = self.db.execute("PRAGMA database_list").fetchone()[2]
             database = connect(database_path)
             rows = database.execute(
-                "SELECT id, title, artist FROM tracks WHERE COALESCE(popularity_manual,0)=0 AND (popularity_checked_at IS NULL OR (popularity_status=\'unknown\' AND popularity_checked_at < ?)) ORDER BY id",
-                ((datetime.now(timezone.utc) - timedelta(days=7)).isoformat(),)
+                "SELECT id, title, artist FROM tracks WHERE COALESCE(popularity_manual,0)=0 AND (? OR popularity_checked_at IS NULL OR (popularity_status=\'unknown\' AND popularity_checked_at < ?)) ORDER BY id",
+                (int(force), (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(),)
             ).fetchall()
             total = len(rows)
             self._popularity_scan_status = {
@@ -1923,7 +1925,7 @@ class LibraryService:
                         "popularity_confidence=?, popularity_region=?, popularity_sources_json=?, "
                         "popularity_checked_at=?, popularity_manual=0, updated_at=? WHERE id=?",
                         (result["status"], result["score"], result["all_time"], result["confidence"],
-                         result["region"], json.dumps(result["sources"]), now(), now(), row["id"]),
+                         result["region"], json.dumps({"sources": result["sources"], "diagnostics": result.get("diagnostics", []), "message": result.get("message", ""), "current": result.get("current"), "dj": result.get("dj")}), now(), now(), row["id"]),
                     )
                     database.commit()
                     self._popularity_scan_status["checked"] += 1
@@ -2012,7 +2014,7 @@ class LibraryService:
             "stage": "queued", "percent": 0, "current_file": "",
             "message": "Automatic popularity scan is starting.",
         })
-        threading.Thread(target=self.analyze_existing_popularity, daemon=True).start()
+        threading.Thread(target=self.analyze_existing_popularity, kwargs={"force": True}, daemon=True).start()
         return self.popularity_scan_status()
 
     def popularity_scan_status(self):
@@ -2210,7 +2212,7 @@ class LibraryService:
             "popularity_confidence=?, popularity_region=?, popularity_sources_json=?, "
             "popularity_checked_at=?, popularity_manual=0, updated_at=? WHERE id=?",
             (result["status"], result["score"], result["all_time"], result["confidence"],
-             result["region"], json.dumps(result["sources"]), now(), now(), track_id),
+             result["region"], json.dumps({"sources": result["sources"], "diagnostics": result.get("diagnostics", []), "message": result.get("message", ""), "current": result.get("current"), "dj": result.get("dj")}), now(), now(), track_id),
         )
         self.db.commit()
         self.audit("popularity.lookup", track_id, result)
@@ -2317,7 +2319,7 @@ class LibraryService:
                 raise ValueError("Invalid BPM source")
             allowed["bpm_source"] = source
             allowed["bpm_confidence"] = max(0, min(100, int(values.get("bpm_confidence", 0))))
-        if any(key in values for key in ("popularity_status", "popularity_score", "popularity_all_time")):
+        if any(key in values and values[key] != track.get(key) for key in ("popularity_status", "popularity_score", "popularity_all_time")):
             score = values.get("popularity_score", track.get("popularity_score"))
             if score not in (None, ""):
                 score = max(0, min(100, int(score)))

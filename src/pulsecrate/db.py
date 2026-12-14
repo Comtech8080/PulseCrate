@@ -86,7 +86,13 @@ def track_dict(row):
                 item["suggested_genres"].append({**suggestion, "name": name})
                 seen_suggestions.add(name.casefold())
     item["lookup_evidence"] = json.loads(item.pop("lookup_evidence_json", "[]") or "[]")
-    item["popularity_sources"] = json.loads(item.pop("popularity_sources_json", "[]") or "[]")
+    popularity = json.loads(item.pop("popularity_sources_json", "[]") or "[]")
+    item["popularity_sources"] = popularity.get("sources", []) if isinstance(popularity, dict) else popularity
+    if isinstance(popularity, dict):
+        item["popularity_message"] = popularity.get("message", "")
+        item["popularity_diagnostics"] = popularity.get("diagnostics", [])
+        item["popularity_current"] = popularity.get("current")
+        item["popularity_dj"] = popularity.get("dj")
     item["existing_cues"] = _cue_list(item.pop("existing_cues_json", "[]"))
     item["analyzed_cues"] = _cue_list(item.pop("analyzed_cues_json", "[]"))
     item["cues"] = _cue_list(item.pop("cues_json", "[]"))
