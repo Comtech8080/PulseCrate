@@ -1533,6 +1533,8 @@ class LibraryService:
         return work
 
     def _drive_eject_blocker(self, root, active):
+        if getattr(self, "_backup_running", False):
+            return "Wait for the backup to finish before ejecting a drive."
         migration = self.library_migration_status()
         if migration.get("stage") in {"scanning", "copying", "verifying", "database"}:
             if self._path_on_drive(migration.get("source"), root) or self._path_on_drive(migration.get("target"), root):
@@ -1628,7 +1630,7 @@ class LibraryService:
             }
         return {"request_id": request_id, "stage": "queued"}
 
-    def import_drive(self, source_path):
+    def import_drive(self, source_path, folder=""):
         """Copy supported media from another mounted USB drive into the active library."""
         requested = str(Path(str(source_path or "")).resolve())
         drives = {str(Path(item["path"]).resolve()): item for item in self.usb_drives()}
@@ -1642,7 +1644,11 @@ class LibraryService:
         if requested == active:
             raise ValueError("The active PulseCrate drive cannot be imported into itself")
 
-        root = Path(requested)
+        root = (Path(requested) / str(folder or "")).resolve()
+        if not self._path_on_drive(root, requested) or not root.is_dir():
+            raise ValueError("Choose a folder within the source drive")
+        if not os.path.ismount(active):
+            raise ValueError("The master drive is not mounted")
         media = []
         ignored_directories = {"system volume information", "$recycle.bin", ".trashes", ".spotlight-v100"}
         for directory, names, filenames in os.walk(root, followlinks=False):
@@ -1659,7 +1665,7 @@ class LibraryService:
             relative = str(path.relative_to(root))
             try:
                 with path.open("rb") as source:
-                    imported.append(self.import_file(path.name, source))
+                    imported.append(self.import_file(path.name, source, relative_folder=path.relative_to(root).parent))
             except DuplicateMediaError as exc:
                 duplicates.append({"file": relative, "track": exc.track})
             except (OSError, ValueError) as exc:
@@ -1673,6 +1679,144 @@ class LibraryService:
             "summary": {"scanned": len(media), "imported": len(imported),
                         "duplicates": len(duplicates), "errors": len(errors)},
         }
+
+    def import_folders(self, source_path, folder=""):
+        root = Path(source_path).resolve()
+        if str(root) not in {d["path"] for d in self.usb_drives() if not d["selected"]}:
+            raise ValueError("Select a mounted source drive")
+        current = (root / folder).resolve()
+        if not self._path_on_drive(current, root) or not current.is_dir():
+            raise ValueError("Invalid source folder")
+        return {"folder": str(current.relative_to(root)), "folders": sorted(
+            [str(p.relative_to(root)) for p in current.iterdir() if p.is_dir() and not p.is_symlink()],
+            key=str.casefold)}
+
+    def backup_status(self):
+        return dict(getattr(self, "_backup_status", {"stage": "idle"}))
+
+    def backup_config(self):
+        path = Path(self.config["data_dir"]) / "backup-settings.json"
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def configure_backup(self, drive_id):
+        if getattr(self, "_backup_running", False):
+            raise ValueError("Backup is running")
+        target = next((d for d in self.usb_drives() if d["id"] == drive_id and d["writable"] and not d["selected"]), None)
+        if drive_id and not target:
+            raise ValueError("Select a separate writable backup drive")
+        path = Path(self.config["data_dir"]) / "backup-settings.json"
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps({"drive_id": drive_id}))
+        temp.replace(path)
+        return self.backup_config()
+
+    def start_backup(self):
+        if getattr(self, "_backup_running", False):
+            return self.backup_status()
+        active = self.config.get("active_drive_path")
+        target = next((d for d in self.usb_drives() if d["id"] == self.backup_config().get("drive_id") and d["writable"] and not d["selected"]), None)
+        if not active or not os.path.ismount(active) or not target:
+            raise ValueError("Connect both the master and configured backup drive")
+        source = Path(active).resolve()
+        dest = Path(target["path"]).resolve()
+        if source == dest or not os.path.ismount(dest):
+            raise ValueError("Select a separate mounted backup drive")
+        self._backup_running = True
+        self._backup_status = {"stage": "scanning", "copied": 0, "total": 0}
+        threading.Thread(target=self._run_backup, args=(source, dest), daemon=True).start()
+        return self.backup_status()
+
+    def _run_backup(self, source, dest):
+        status = self._backup_status
+        try:
+            root = dest / "PulseCrate-backup"
+            recovery = dest / "PulseCrate-recovery" / uuid.uuid4().hex
+            database = Path(self.config["database"]).resolve()
+            def mounted():
+                if not os.path.ismount(source) or not os.path.ismount(dest):
+                    raise OSError("A backup drive was disconnected")
+            def digest(path):
+                with path.open("rb") as stream:
+                    return hashlib.file_digest(stream, "sha256").hexdigest()
+            def protect(path):
+                old = recovery / path.relative_to(root)
+                old.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, old)
+            mounted()
+            if root.is_symlink() or (dest / "PulseCrate-recovery").is_symlink():
+                raise ValueError("Backup directories cannot be symbolic links")
+            files = []
+            for directory, names, filenames in os.walk(source, followlinks=False):
+                names[:] = [n for n in names if not (Path(directory)/n).is_symlink() and n.lower() not in {"system volume information", "$recycle.bin", "pulsecrate-backup", "pulsecrate-recovery"}]
+                for name in filenames:
+                    p = Path(directory)/name
+                    if p.is_file() and not p.is_symlink() and p.resolve() != database and p.name not in {database.name+"-wal", database.name+"-shm"}:
+                        files.append(p)
+            status.update(stage="copying", total=len(files)+1)
+            root.mkdir(parents=True, exist_ok=True)
+            for p in files:
+                mounted()
+                out = root / p.relative_to(source)
+                if not self._path_on_drive(out, root) or out.is_symlink():
+                    raise ValueError("Unsafe backup destination")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                status["current_file"] = str(p.relative_to(source))
+                if not out.is_file() or digest(p) != digest(out):
+                    if out.exists():
+                        protect(out)
+                    temp = out.with_name(out.name + ".pulsecrate-part")
+                    if temp.is_symlink():
+                        raise ValueError("Unsafe temporary backup path")
+                    shutil.copy2(p, temp)
+                    if digest(p) != digest(temp):
+                        temp.unlink(missing_ok=True)
+                        raise OSError("Verification failed: " + str(p))
+                    temp.replace(out)
+                status["copied"] += 1
+            mounted()
+            out = root / database.relative_to(source)
+            if not self._path_on_drive(out, root) or out.is_symlink():
+                raise ValueError("Unsafe database destination")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            temp = out.with_name(out.name + ".pulsecrate-part")
+            if temp.is_symlink():
+                raise ValueError("Unsafe temporary database path")
+            temp.unlink(missing_ok=True)
+            source_db = sqlite3.connect(str(database))
+            backup_db = sqlite3.connect(str(temp))
+            try:
+                source_db.backup(backup_db)
+                if backup_db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise OSError("Backup database integrity check failed")
+            finally:
+                backup_db.close()
+                source_db.close()
+            if out.exists():
+                protect(out)
+            temp.replace(out)
+            status.update(stage="complete", copied=len(files)+1, current_file="", completed_at=now())
+        except Exception as exc:
+            status.update(stage="failed", error=str(exc))
+        finally:
+            self._backup_running = False
+            path = Path(self.config["data_dir"]) / "backup-status.json"
+            try:
+                path.write_text(json.dumps(status))
+            except OSError:
+                pass
+
+    def backup_loop(self):
+        import time
+        while True:
+            time.sleep(300)
+            try:
+                if self.backup_config().get("drive_id") and not getattr(self, "_backup_running", False):
+                    self.start_backup()
+            except Exception:
+                pass
 
     def usb_format_candidates(self):
         """Return whole removable USB disks that may be safely offered for formatting."""
@@ -2307,12 +2451,17 @@ class LibraryService:
                 self.db.rollback()
         return count
 
-    def import_file(self, filename, source, title=None, artist=None, genres=None):
+    def import_file(self, filename, source, title=None, artist=None, genres=None, relative_folder=None):
         extension = Path(filename).suffix.lower()
         if extension not in ALL_EXTENSIONS:
             raise ValueError(f"Unsupported media type: {extension or 'none'}")
         group = "Music Videos" if extension in VIDEO_EXTENSIONS else "Music"
         incoming = Path(self.config["incoming_dir"]) / group
+        if relative_folder is not None:
+            incoming = incoming / relative_folder
+            if not self._path_on_drive(incoming, self.config["incoming_dir"]):
+                raise ValueError("Invalid import folder")
+            incoming.mkdir(parents=True, exist_ok=True)
         stored = safe_filename(Path(filename).stem) + extension
         destination = incoming / stored
         counter = 2

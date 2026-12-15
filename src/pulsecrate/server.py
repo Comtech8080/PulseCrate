@@ -238,6 +238,15 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.redirect("/?spotify=failed")
             return self.redirect("/?spotify=connected")
+        if parsed.path == "/api/storage/import-folders":
+            query = parse_qs(parsed.query)
+            try:
+                with self.app.lock:
+                    return self.json_response(self.app.service.import_folders(query.get("source_path", [""])[0], query.get("folder", [""])[0]))
+            except (ValueError, OSError) as exc:
+                return self.json_response({"error": str(exc)}, 400)
+        if parsed.path == "/api/storage/backup":
+            return self.json_response({"config": self.app.service.backup_config(), "status": self.app.service.backup_status()})
         if parsed.path == "/api/storage/usb-drives":
             with self.app.lock:
                 return self.json_response(self.app.service.usb_drives())
@@ -413,10 +422,16 @@ class Handler(BaseHTTPRequestHandler):
                         values.get("label", "PULSECRATE"),
                     )
                 return self.json_response(result)
+            if parsed.path == "/api/storage/backup":
+                values = self.read_json()
+                with self.app.lock:
+                    if "drive_id" in values:
+                        return self.json_response(self.app.service.configure_backup(values["drive_id"]))
+                    return self.json_response(self.app.service.start_backup(), 202)
             if parsed.path == "/api/storage/import-drive":
                 values = self.read_json()
                 with self.app.lock:
-                    result = self.app.service.import_drive(values.get("source_path", ""))
+                    result = self.app.service.import_drive(values.get("source_path", ""), values.get("folder", ""))
                 return self.json_response(result)
             if parsed.path == "/api/storage/eject":
                 values = self.read_json()
@@ -702,6 +717,7 @@ def main():
     app = App(config, args.static_dir, args.migration_dir)
     if args.migrate_only:
         return
+    threading.Thread(target=app.service.backup_loop, daemon=True).start()
     server = ThreadingHTTPServer((config["bind"], int(config["port"])), Handler)
     server.app = app
     print(f"PulseCrate listening on {config['bind']}:{config['port']}", flush=True)
