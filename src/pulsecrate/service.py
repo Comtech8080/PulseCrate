@@ -1734,9 +1734,24 @@ class LibraryService:
         if requested == active:
             raise ValueError("The active PulseCrate drive cannot be imported into itself")
 
-        root = (Path(requested) / str(folder or "")).resolve()
-        if not self._path_on_drive(root, requested) or not root.is_dir():
-            raise ValueError("Choose a folder within the source drive")
+        drive_root = Path(requested)
+        selections = folder if isinstance(folder, list) else [folder or ""]
+        if not selections or len(selections) > 10000 or any(not isinstance(p, str) for p in selections):
+            raise ValueError("Choose one or more source folders")
+        candidates = set()
+        for selection in selections:
+            candidate = (drive_root / selection).resolve()
+            if not self._path_on_drive(candidate, requested) or not candidate.is_dir():
+                raise ValueError("Choose folders within the source drive")
+            candidates.add(candidate)
+        roots = []
+        for candidate in sorted(candidates, key=lambda p: (len(p.parts), str(p).casefold())):
+            if not any(candidate == parent or parent in candidate.parents for parent in roots):
+                roots.append(candidate)
+        # Keep the existing relative layout for single-folder imports.
+        root = roots[0] if len(roots) == 1 else drive_root
+        if progress is not None:
+            progress.update(folders=[str(p.relative_to(drive_root)) for p in roots], folders_total=len(roots), folders_completed=0)
         if not os.path.ismount(active):
             raise ValueError("The master drive is not mounted")
         if progress is not None:
@@ -1758,31 +1773,37 @@ class LibraryService:
         total_bytes = 0
         directories = 0
         ignored_directories = {"system volume information", "$recycle.bin", ".trashes", ".spotlight-v100"}
-        for directory, names, filenames in os.walk(root, followlinks=False):
-            if not checkpoint("scanning"):
-                return {}
-            if not os.path.ismount(requested) or not os.path.ismount(active):
-                raise OSError("A USB drive was disconnected")
-            names[:] = [name for name in names if name.lower() not in ignored_directories]
-            base = Path(directory)
-            for filename in filenames:
-                path = base / filename
-                if path.suffix.lower() in ALL_EXTENSIONS and not path.is_symlink():
-                    try:
-                        total_bytes += path.stat().st_size
-                    except OSError:
-                        continue
-                    media.append(path)
-            directories += 1
-            if progress is not None:
-                progress.update(total=len(media), total_bytes=total_bytes, directories=directories, phase="Discovering files", updated_at=now(), current_file=str(base.relative_to(root)))
-        media.sort(key=lambda path: str(path).lower())
+        for selected_root in roots:
+            for directory, names, filenames in os.walk(selected_root, followlinks=False):
+                if not checkpoint("scanning"):
+                    return {}
+                if not os.path.ismount(requested) or not os.path.ismount(active):
+                    raise OSError("A USB drive was disconnected")
+                names[:] = [name for name in names if name.lower() not in ignored_directories]
+                base = Path(directory)
+                for filename in filenames:
+                    path = base / filename
+                    if path.suffix.lower() in ALL_EXTENSIONS and not path.is_symlink():
+                        try:
+                            total_bytes += path.stat().st_size
+                        except OSError:
+                            continue
+                        media.append((selected_root, path))
+                directories += 1
+                if progress is not None:
+                    progress.update(total=len(media), total_bytes=total_bytes, directories=directories, phase="Discovering files", updated_at=now(), current_folder=str(selected_root.relative_to(drive_root)), current_file=str(base.relative_to(drive_root)))
+        media.sort(key=lambda item: (str(item[0]).casefold(), str(item[1]).casefold()))
+        remaining = {p: 0 for p in roots}
+        for selected_root, path in media:
+            remaining[selected_root] += 1
+        if progress is not None:
+            progress["folders_completed"] = sum(n == 0 for n in remaining.values())
 
         imported, duplicates, errors = [], [], []
         started = time.monotonic()
         transferred = 0
         processed_bytes = 0
-        for path in media:
+        for selected_root, path in media:
             if not checkpoint("importing"):
                 break
             if not os.path.ismount(requested) or not os.path.ismount(active):
@@ -1796,7 +1817,7 @@ class LibraryService:
                     copied_bytes = copied
                 if progress is not None:
                     elapsed = max(0.001, time.monotonic() - started)
-                    progress.update(current_file=relative, phase=phase, file_bytes=copied_bytes,
+                    progress.update(current_folder=str(selected_root.relative_to(drive_root)), current_file=relative, phase=phase, file_bytes=copied_bytes,
                                     file_total_bytes=file_size, total_bytes=total_bytes,
                                     processed_bytes=processed_bytes + copied_bytes,
                                     bytes_per_second=round((transferred + copied_bytes) / elapsed),
@@ -1813,7 +1834,9 @@ class LibraryService:
             except (OSError, ValueError) as exc:
                 errors.append({"file": relative, "error": str(exc)})
             processed_bytes += file_size
+            remaining[selected_root] -= 1
             if progress is not None:
+                progress["folders_completed"] = sum(n == 0 for n in remaining.values())
                 processed = len(imported) + len(duplicates) + len(errors)
                 elapsed = max(0.001, time.monotonic() - started)
                 progress.update(processed=processed, imported=len(imported), duplicates=len(duplicates), errors=len(errors),

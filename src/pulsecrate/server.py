@@ -435,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/storage/import-drive":
                 values = self.read_json()
                 with self.app.lock:
-                    result = self.app.service.start_drive_import(values.get("source_path", ""), values.get("folder", ""), self.app.lock)
+                    result = self.app.service.start_drive_import(values.get("source_path", ""), values.get("folders", values.get("folder", "")), self.app.lock)
                 return self.json_response(result, 202)
             if parsed.path == "/api/storage/eject":
                 values = self.read_json()
