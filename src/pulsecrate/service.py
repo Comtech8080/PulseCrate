@@ -79,6 +79,10 @@ class LibraryService:
             "failed": 0, "percent": 0, "current_file": "",
             "message": "Waiting for the automatic BPM scan.",
         }
+        self._drive_import_lock = threading.Lock()
+        self._drive_import_status = {"stage": "idle"}
+        self._drive_import_pause = threading.Event()
+        self._drive_import_cancel = threading.Event()
         self._migration_lock = threading.Lock()
         self._migration_status = {"stage": "idle", "message": "No library migration is running."}
         self._youtube_lock = threading.Lock()
@@ -887,6 +891,7 @@ class LibraryService:
             self._migration_status = {**self._migration_status, **values, "updated_at": now()}
 
     def start_library_migration(self, target_path):
+        self.ensure_no_drive_import()
         current = self.library_migration_status()
         if current.get("stage") in {"scanning", "copying", "verifying", "database"}:
             raise ValueError("A library migration is already running")
@@ -1119,6 +1124,7 @@ class LibraryService:
         return {**result, "installed_version": installed_version}
 
     def request_package_install(self, installed_version):
+        self.ensure_no_drive_import()
         status = self.package_status(installed_version)
         if status.get("stage") != "ready" or not (self.update_dir / "pulsecrate-update.deb").is_file():
             raise ValueError("No validated PulseCrate upgrade is ready")
@@ -1162,6 +1168,7 @@ class LibraryService:
         return path
 
     def request_package_restore(self, version, installed_version):
+        self.ensure_no_drive_import()
         source = self.archived_package(version)
         if version == installed_version:
             raise ValueError(f"PulseCrate {version} is already installed")
@@ -1211,6 +1218,7 @@ class LibraryService:
         return rows
 
     def start_release_download(self, version, installed_version):
+        self.ensure_no_drive_import()
         version = str(version or "").strip()
         self._write_package_status({
             "stage": "downloading",
@@ -1315,6 +1323,8 @@ class LibraryService:
         return result
 
     def update_settings(self, values):
+        if any(key in values and values[key] != self.config.get(key) for key in ("active_drive_path", "http_port")):
+            self.ensure_no_drive_import()
         allowed = {
             "http_port",
             "genre_mode", "genre_confidence", "secondary_genre_confidence",
@@ -1558,6 +1568,7 @@ class LibraryService:
         return ""
 
     def eject_usb_drive(self, drive_id):
+        self.ensure_no_drive_import()
         """Queue a privileged, strict unmount of a connected removable USB volume."""
         drive_id = str(drive_id or "").strip()
         if not drive_id:
@@ -1630,7 +1641,56 @@ class LibraryService:
             }
         return {"request_id": request_id, "stage": "queued"}
 
-    def import_drive(self, source_path, folder=""):
+    def drive_import_status(self):
+        return dict(self._drive_import_status)
+
+    def ensure_no_drive_import(self):
+        if self._drive_import_lock.locked():
+            raise ValueError("Wait for the USB drive import to finish or cancel it first.")
+
+    def control_drive_import(self, action):
+        if not self._drive_import_lock.locked():
+            raise ValueError("No USB import is running")
+        if action == "pause":
+            self._drive_import_pause.set()
+        elif action == "resume":
+            self._drive_import_pause.clear()
+        elif action == "cancel":
+            self._drive_import_cancel.set()
+            self._drive_import_pause.clear()
+        else:
+            raise ValueError("Unknown import action")
+        return self.drive_import_status()
+
+    def start_drive_import(self, source_path, folder="", app_lock=None):
+        if getattr(self, "_backup_running", False):
+            raise ValueError("Wait for the backup to finish")
+        if self.library_migration_status().get("stage") in {"scanning", "copying", "verifying", "database"}:
+            raise ValueError("Wait for migration to finish")
+        if (self.update_dir / "install.request").exists():
+            raise ValueError("An update is pending")
+        if self._eject_work_dir().joinpath("request.json").exists():
+            raise ValueError("Drive eject is pending")
+        if not self._drive_import_lock.acquire(blocking=False):
+            raise ValueError("A USB import is already running")
+        self._drive_import_pause.clear()
+        self._drive_import_cancel.clear()
+        self._drive_import_status = {"job_id": uuid.uuid4().hex, "stage": "scanning", "source": source_path, "folder": folder, "total": 0, "processed": 0, "imported": 0, "duplicates": 0, "errors": 0, "percent": 0}
+        def run():
+            try:
+                self.import_drive(source_path, folder, self._drive_import_status, app_lock)
+            except Exception as exc:
+                self._drive_import_status.update(stage="failed", error=str(exc))
+            finally:
+                self._drive_import_lock.release()
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except Exception:
+            self._drive_import_lock.release()
+            raise
+        return self.drive_import_status()
+
+    def import_drive(self, source_path, folder="", progress=None, app_lock=None):
         """Copy supported media from another mounted USB drive into the active library."""
         requested = str(Path(str(source_path or "")).resolve())
         drives = {str(Path(item["path"]).resolve()): item for item in self.usb_drives()}
@@ -1649,28 +1709,71 @@ class LibraryService:
             raise ValueError("Choose a folder within the source drive")
         if not os.path.ismount(active):
             raise ValueError("The master drive is not mounted")
+        if progress is not None:
+            progress.update(label=source_drive.get("mapped_name") or source_drive.get("label"), stage="scanning")
+        import time
+        from contextlib import nullcontext
+        def checkpoint(stage):
+            if progress is None:
+                return True
+            while self._drive_import_pause.is_set() and not self._drive_import_cancel.is_set():
+                progress.update(stage="paused")
+                time.sleep(0.2)
+            if self._drive_import_cancel.is_set():
+                progress.update(stage="cancelled")
+                return False
+            progress.update(stage=stage)
+            return True
         media = []
         ignored_directories = {"system volume information", "$recycle.bin", ".trashes", ".spotlight-v100"}
         for directory, names, filenames in os.walk(root, followlinks=False):
+            if not checkpoint("scanning"):
+                return {}
+            if not os.path.ismount(requested) or not os.path.ismount(active):
+                raise OSError("A USB drive was disconnected")
             names[:] = [name for name in names if name.lower() not in ignored_directories]
             base = Path(directory)
             for filename in filenames:
                 path = base / filename
                 if path.suffix.lower() in ALL_EXTENSIONS and not path.is_symlink():
                     media.append(path)
+            if progress is not None:
+                progress.update(total=len(media), current_file=str(base.relative_to(root)))
         media.sort(key=lambda path: str(path).lower())
 
         imported, duplicates, errors = [], [], []
+        started = time.monotonic()
+        transferred = 0
         for path in media:
+            if not checkpoint("importing"):
+                break
+            if not os.path.ismount(requested) or not os.path.ismount(active):
+                raise OSError("A USB drive was disconnected")
+            if progress is not None:
+                progress.update(current_file=str(path.relative_to(root)))
             relative = str(path.relative_to(root))
             try:
-                with path.open("rb") as source:
-                    imported.append(self.import_file(path.name, source, relative_folder=path.relative_to(root).parent))
+                with (app_lock if app_lock is not None else nullcontext()):
+                    with path.open("rb") as source:
+                        imported.append(self.import_file(path.name, source, relative_folder=path.relative_to(root).parent))
+                transferred += path.stat().st_size
             except DuplicateMediaError as exc:
                 duplicates.append({"file": relative, "track": exc.track})
             except (OSError, ValueError) as exc:
                 errors.append({"file": relative, "error": str(exc)})
-        self.audit("drive.imported", None, {
+            if progress is not None:
+                processed = len(imported) + len(duplicates) + len(errors)
+                elapsed = max(0.001, time.monotonic() - started)
+                progress.update(processed=processed, imported=len(imported), duplicates=len(duplicates), errors=len(errors),
+                                percent=round(100 * processed / max(1, len(media)), 1),
+                                bytes_per_second=round(transferred / elapsed),
+                                eta_seconds=round(elapsed / max(1, processed) * (len(media) - processed)))
+        if progress is not None:
+            progress.update(stage="cancelled" if self._drive_import_cancel.is_set() else "complete", current_file="")
+            if progress["stage"] == "complete":
+                progress["percent"] = 100
+        with (app_lock if app_lock is not None else nullcontext()):
+            self.audit("drive.imported", None, {
             "source": requested, "scanned": len(media), "imported": len(imported),
             "duplicates": len(duplicates), "errors": len(errors),
         })
@@ -1714,6 +1817,7 @@ class LibraryService:
         return self.backup_config()
 
     def start_backup(self):
+        self.ensure_no_drive_import()
         if getattr(self, "_backup_running", False):
             return self.backup_status()
         active = self.config.get("active_drive_path")
@@ -1852,6 +1956,7 @@ class LibraryService:
         return candidates
 
     def format_usb_drive(self, device, confirmation, label="PULSECRATE"):
+        self.ensure_no_drive_import()
         candidates = {item["device"]: item for item in self.usb_format_candidates()}
         target = candidates.get(str(device))
         if not target:

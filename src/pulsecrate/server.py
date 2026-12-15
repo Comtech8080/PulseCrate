@@ -238,6 +238,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.redirect("/?spotify=failed")
             return self.redirect("/?spotify=connected")
+        if parsed.path == "/api/storage/import-status":
+            return self.json_response(self.app.service.drive_import_status())
         if parsed.path == "/api/storage/import-folders":
             query = parse_qs(parsed.query)
             try:
@@ -428,11 +430,13 @@ class Handler(BaseHTTPRequestHandler):
                     if "drive_id" in values:
                         return self.json_response(self.app.service.configure_backup(values["drive_id"]))
                     return self.json_response(self.app.service.start_backup(), 202)
+            if parsed.path == "/api/storage/import-control":
+                return self.json_response(self.app.service.control_drive_import(self.read_json().get("action", "")))
             if parsed.path == "/api/storage/import-drive":
                 values = self.read_json()
                 with self.app.lock:
-                    result = self.app.service.import_drive(values.get("source_path", ""), values.get("folder", ""))
-                return self.json_response(result)
+                    result = self.app.service.start_drive_import(values.get("source_path", ""), values.get("folder", ""), self.app.lock)
+                return self.json_response(result, 202)
             if parsed.path == "/api/storage/eject":
                 values = self.read_json()
                 with self.app.lock:
