@@ -17,6 +17,7 @@ install -d -o pulsecrate -g pulsecrate -m 0750 \
     /var/lib/pulsecrate/library \
     /var/lib/pulsecrate/updates
 install -d -o pulsecrate -g pulsecrate -m 0750 /var/lib/pulsecrate/format-drive
+install -d -o pulsecrate -g pulsecrate -m 0750 /var/lib/pulsecrate/eject-drive
 
 if [ ! -f /etc/pulsecrate/config.json ]; then
     cp /usr/share/pulsecrate/config.default.json /etc/pulsecrate/config.json
@@ -32,6 +33,7 @@ udevadm control --reload-rules || true
 systemctl enable pulsecrate.service >/dev/null
 systemctl enable --now pulsecrate-update.path >/dev/null
 systemctl enable --now pulsecrate-format.path >/dev/null
+systemctl enable --now pulsecrate-eject.path >/dev/null
 if systemctl is-active --quiet pulsecrate.service; then
     systemctl restart pulsecrate.service
 else

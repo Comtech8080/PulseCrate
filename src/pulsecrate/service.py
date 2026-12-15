@@ -1515,6 +1515,119 @@ class LibraryService:
             found.append({**item, "free_bytes": usage.free if usage else 0})
         return sorted(found, key=lambda item: (not item["writable"], item["label"].lower()))
 
+    @staticmethod
+    def _path_on_drive(value, root):
+        if not value:
+            return False
+        try:
+            candidate = Path(str(value)).resolve()
+            root = Path(root).resolve()
+        except (OSError, ValueError):
+            return False
+        return candidate == root or root in candidate.parents
+
+    def _eject_work_dir(self):
+        data_dir = self.config.get("data_dir") or str(Path(self.config["incoming_dir"]).parent)
+        work = Path(data_dir) / "eject-drive"
+        work.mkdir(parents=True, exist_ok=True)
+        return work
+
+    def _drive_eject_blocker(self, root, active):
+        migration = self.library_migration_status()
+        if migration.get("stage") in {"scanning", "copying", "verifying", "database"}:
+            if self._path_on_drive(migration.get("source"), root) or self._path_on_drive(migration.get("target"), root):
+                return "Wait for the library migration to finish before ejecting this drive."
+        if not active:
+            return ""
+        with self._youtube_lock:
+            if any(job.get("stage") in {"queued", "downloading", "processing", "merging", "converting"}
+                   for job in self._youtube_jobs.values()):
+                return "Wait for the YouTube download or processing job to finish before ejecting the active library."
+        with self._xtendamix_lock:
+            if any(job.get("stage") in {"queued", "downloading", "importing"}
+                   for job in self._xtendamix_jobs.values()):
+                return "Wait for the Xtendamix download or import to finish before ejecting the active library."
+        try:
+            package = json.loads((self.update_dir / "status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            package = {}
+        if package.get("stage") in {"downloading", "queued", "installing"}:
+            return "Wait for the PulseCrate package operation to finish before ejecting the active library."
+        return ""
+
+    def eject_usb_drive(self, drive_id):
+        """Queue a privileged, strict unmount of a connected removable USB volume."""
+        drive_id = str(drive_id or "").strip()
+        if not drive_id:
+            raise ValueError("Choose a USB drive to eject")
+        inventory = {item["id"]: item for item in self.drive_inventory()}
+        target = inventory.get(drive_id)
+        if not target:
+            raise ValueError("That USB drive is no longer connected")
+        if not target.get("mounted") or not target.get("path"):
+            raise ValueError("That USB drive is already unmounted")
+        device = str(target.get("device") or "")
+        if not device.startswith("/dev/") or "/" in device[5:]:
+            raise ValueError("PulseCrate could not identify the USB block device")
+        root = Path(target["path"]).resolve()
+        if not self._allowed_export_root(root):
+            raise ValueError("PulseCrate will only eject drives mounted under /media, /mnt, or /run/media")
+        active = bool(target.get("selected"))
+        blocker = self._drive_eject_blocker(root, active)
+        if blocker:
+            raise ValueError(blocker)
+
+        work = self._eject_work_dir()
+        request_path = work / "request.json"
+        result_path = work / "result.json"
+        if request_path.exists():
+            raise ValueError("Another drive eject is already running")
+        request_id = str(uuid.uuid4())
+        result_path.unlink(missing_ok=True)
+        request = {
+            "request_id": request_id,
+            "drive_id": drive_id,
+            "device": device,
+            "path": str(root),
+            "label": target.get("mapped_name") or target.get("label") or Path(device).name,
+            "active": active,
+            "requested_at": now(),
+        }
+        temporary = request_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(request) + "\n", encoding="utf-8")
+        temporary.replace(request_path)
+        self.audit("usb.eject_queued", None, {
+            "drive_id": drive_id, "device": device, "path": str(root), "active": active,
+        })
+        return {
+            "request_id": request_id, "stage": "queued", "drive_id": drive_id,
+            "device": device, "path": str(root), "label": request["label"], "active": active,
+        }
+
+    def usb_eject_status(self, request_id):
+        request_id = str(request_id or "").strip()
+        if not re.fullmatch(r"[0-9a-f-]{36}", request_id):
+            raise ValueError("Invalid eject request")
+        work = self._eject_work_dir()
+        try:
+            result = json.loads((work / "result.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result = None
+        if result and result.get("request_id") == request_id:
+            return {**result, "stage": "complete" if result.get("success") else "failed"}
+        try:
+            request = json.loads((work / "request.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            request = None
+        if request and request.get("request_id") == request_id:
+            return {
+                "request_id": request_id, "stage": "ejecting",
+                "drive_id": request.get("drive_id"), "device": request.get("device"),
+                "path": request.get("path"), "label": request.get("label"),
+                "active": bool(request.get("active")),
+            }
+        return {"request_id": request_id, "stage": "queued"}
+
     def import_drive(self, source_path):
         """Copy supported media from another mounted USB drive into the active library."""
         requested = str(Path(str(source_path or "")).resolve())

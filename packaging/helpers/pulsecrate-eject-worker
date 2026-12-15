@@ -1,0 +1,115 @@
+#!/usr/bin/python3
+import grp
+import json
+import os
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+WORK = Path("/var/lib/pulsecrate/eject-drive")
+REQUEST = WORK / "request.json"
+RESULT = WORK / "result.json"
+
+request_id = ""
+device = ""
+mount_path = ""
+label = ""
+active = False
+
+
+def command(args, *, check=True, timeout=30):
+    return subprocess.run(args, capture_output=True, text=True, check=check, timeout=timeout)
+
+
+def allowed_mount(path):
+    value = str(Path(path).resolve())
+    return any(value == prefix or value.startswith(prefix + os.sep)
+               for prefix in ("/media", "/mnt", "/run/media"))
+
+
+def write_result(payload):
+    WORK.mkdir(parents=True, exist_ok=True)
+    temporary = RESULT.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    os.chown(temporary, 0, grp.getgrnam("pulsecrate").gr_gid)
+    os.chmod(temporary, 0o640)
+    temporary.replace(RESULT)
+
+
+try:
+    request = json.loads(REQUEST.read_text(encoding="utf-8"))
+    request_id = str(request.get("request_id") or "")
+    uuid.UUID(request_id)
+    device = str(request.get("device") or "")
+    mount_path = str(request.get("path") or "")
+    label = str(request.get("label") or Path(device).name or "USB drive")
+    active = bool(request.get("active"))
+
+    if not device.startswith("/dev/") or "/" in device[5:]:
+        raise ValueError("Invalid USB block device")
+    if not Path(device).exists():
+        raise ValueError("USB block device is no longer connected")
+    if not mount_path or not allowed_mount(mount_path):
+        raise ValueError("Refusing to eject a drive outside PulseCrate storage mount locations")
+
+    transport = command(["lsblk", "-srn", "-o", "TRAN", device]).stdout.splitlines()
+    if "usb" not in {line.strip().lower() for line in transport}:
+        raise ValueError("Refusing to eject a device that is not USB storage")
+
+    expected = str(Path(mount_path).resolve())
+    mounted = [str(Path(line.strip()).resolve()) for line in
+               command(["findmnt", "-rn", "-S", device, "-o", "TARGET"], check=False).stdout.splitlines()
+               if line.strip()]
+    if expected not in mounted:
+        raise ValueError("The USB mount changed before it could be ejected")
+
+    # Give the HTTP response time to reach the browser before an active-library
+    # eject stops the application that served the request.
+    if active:
+        time.sleep(2)
+        command(["systemctl", "stop", "pulsecrate.service"], timeout=45)
+
+    command(["sync"], timeout=30)
+    unmount = command(["umount", expected], check=False, timeout=30)
+    if unmount.returncode:
+        error = (unmount.stderr or unmount.stdout or "Drive is busy").strip()
+        raise RuntimeError(f"Could not safely unmount {label}: {error}")
+
+    command(["blockdev", "--flushbufs", device], check=False, timeout=15)
+    parent = command(["lsblk", "-ndo", "PKNAME", device], check=False, timeout=10).stdout.strip()
+    parent_device = f"/dev/{parent}" if parent else device
+    if parent_device != device and Path(parent_device).exists():
+        command(["blockdev", "--flushbufs", parent_device], check=False, timeout=15)
+    command(["sync"], check=False, timeout=30)
+
+    result = {
+        "request_id": request_id,
+        "success": True,
+        "device": device,
+        "path": expected,
+        "label": label,
+        "active": active,
+        "message": f"{label} is safely unmounted and can be removed.",
+        "completed_at": int(time.time()),
+    }
+except Exception as exc:
+    result = {
+        "request_id": request_id,
+        "success": False,
+        "device": device,
+        "path": mount_path,
+        "label": label,
+        "active": active,
+        "error": str(exc),
+        "completed_at": int(time.time()),
+    }
+
+try:
+    write_result(result)
+finally:
+    REQUEST.unlink(missing_ok=True)
+
+if active:
+    subprocess.run(["systemctl", "start", "pulsecrate.service"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45, check=False)

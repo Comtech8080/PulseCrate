@@ -27,7 +27,7 @@ cp -a "$ROOT/packaging/udev/." "$STAGE/lib/udev/rules.d/"
 cp "$ROOT/packaging/helpers/"* "$STAGE/usr/lib/pulsecrate/"
 cp "$ROOT/packaging/debian/"* "$STAGE/DEBIAN/"
 sed -i "s/^Version: .*/Version: $VERSION/" "$STAGE/DEBIAN/control"
-chmod 0755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm" "$STAGE/DEBIAN/postrm" "$STAGE/usr/lib/pulsecrate/"pulsecrate-{format-drive,format-worker,update-helper,usb-mount}
+chmod 0755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm" "$STAGE/DEBIAN/postrm" "$STAGE/usr/lib/pulsecrate/"pulsecrate-{eject-worker,format-drive,format-worker,update-helper,usb-mount}
 find "$STAGE" -type d -exec chmod 0755 {} +
 find "$STAGE" -type f -name '*.py' -exec chmod 0644 {} +
 mkdir -p "$ROOT/dist"

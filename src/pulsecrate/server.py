@@ -253,6 +253,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response(self.app.service.usb_format_status(
                     query.get("request_id", [""])[0]
                 ))
+        if parsed.path == "/api/storage/eject-status":
+            query = parse_qs(parsed.query)
+            with self.app.lock:
+                return self.json_response(self.app.service.usb_eject_status(
+                    query.get("request_id", [""])[0]
+                ))
         if parsed.path == "/api/storage/migration-status":
             return self.json_response(self.app.service.library_migration_status())
         if parsed.path == "/api/youtube/status":
@@ -412,6 +418,11 @@ class Handler(BaseHTTPRequestHandler):
                 with self.app.lock:
                     result = self.app.service.import_drive(values.get("source_path", ""))
                 return self.json_response(result)
+            if parsed.path == "/api/storage/eject":
+                values = self.read_json()
+                with self.app.lock:
+                    result = self.app.service.eject_usb_drive(values.get("id", ""))
+                return self.json_response(result, 202)
             if parsed.path == "/api/storage/migrate":
                 values = self.read_json()
                 result = self.app.service.start_library_migration(values.get("target_path", ""))

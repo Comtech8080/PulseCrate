@@ -1,0 +1,11 @@
+[Unit]
+Description=Safely eject a USB drive requested by PulseCrate
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/pulsecrate/pulsecrate-eject-worker
+User=root
+Group=root
+PrivateDevices=false
+TimeoutStartSec=90

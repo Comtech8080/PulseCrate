@@ -3,4 +3,5 @@ set -e
 if [ "$1" = remove ]; then
     systemctl stop pulsecrate.service || true
     systemctl disable --now pulsecrate-format.path || true
+    systemctl disable --now pulsecrate-eject.path || true
 fi
