@@ -1755,6 +1755,8 @@ class LibraryService:
             progress.update(stage=stage)
             return True
         media = []
+        total_bytes = 0
+        directories = 0
         ignored_directories = {"system volume information", "$recycle.bin", ".trashes", ".spotlight-v100"}
         for directory, names, filenames in os.walk(root, followlinks=False):
             if not checkpoint("scanning"):
@@ -1766,36 +1768,57 @@ class LibraryService:
             for filename in filenames:
                 path = base / filename
                 if path.suffix.lower() in ALL_EXTENSIONS and not path.is_symlink():
+                    try:
+                        total_bytes += path.stat().st_size
+                    except OSError:
+                        continue
                     media.append(path)
+            directories += 1
             if progress is not None:
-                progress.update(total=len(media), current_file=str(base.relative_to(root)))
+                progress.update(total=len(media), total_bytes=total_bytes, directories=directories, phase="Discovering files", updated_at=now(), current_file=str(base.relative_to(root)))
         media.sort(key=lambda path: str(path).lower())
 
         imported, duplicates, errors = [], [], []
         started = time.monotonic()
         transferred = 0
+        processed_bytes = 0
         for path in media:
             if not checkpoint("importing"):
                 break
             if not os.path.ismount(requested) or not os.path.ismount(active):
                 raise OSError("A USB drive was disconnected")
-            if progress is not None:
-                progress.update(current_file=str(path.relative_to(root)))
             relative = str(path.relative_to(root))
+            file_size = 0
+            copied_bytes = 0
+            def report(phase, copied=None):
+                nonlocal copied_bytes
+                if copied is not None:
+                    copied_bytes = copied
+                if progress is not None:
+                    elapsed = max(0.001, time.monotonic() - started)
+                    progress.update(current_file=relative, phase=phase, file_bytes=copied_bytes,
+                                    file_total_bytes=file_size, total_bytes=total_bytes,
+                                    processed_bytes=processed_bytes + copied_bytes,
+                                    bytes_per_second=round((transferred + copied_bytes) / elapsed),
+                                    updated_at=now())
             try:
+                file_size = path.stat().st_size
+                report("Opening source file", 0)
                 with (app_lock if app_lock is not None else nullcontext()):
                     with path.open("rb") as source:
-                        imported.append(self.import_file(path.name, source, relative_folder=path.relative_to(root).parent, bulk=True))
+                        imported.append(self.import_file(path.name, source, relative_folder=path.relative_to(root).parent, bulk=True, progress_callback=report))
                 transferred += path.stat().st_size
             except DuplicateMediaError as exc:
                 duplicates.append({"file": relative, "track": exc.track})
             except (OSError, ValueError) as exc:
                 errors.append({"file": relative, "error": str(exc)})
+            processed_bytes += file_size
             if progress is not None:
                 processed = len(imported) + len(duplicates) + len(errors)
                 elapsed = max(0.001, time.monotonic() - started)
                 progress.update(processed=processed, imported=len(imported), duplicates=len(duplicates), errors=len(errors),
                                 percent=round(100 * processed / max(1, len(media)), 1),
+                                processed_bytes=processed_bytes, phase="File finished", updated_at=now(),
                                 bytes_per_second=round(transferred / elapsed),
                                 eta_seconds=round(elapsed / max(1, processed) * (len(media) - processed)))
                 self.save_drive_import_status()
@@ -2587,7 +2610,8 @@ class LibraryService:
                 self.db.rollback()
         return count
 
-    def import_file(self, filename, source, title=None, artist=None, genres=None, relative_folder=None, bulk=False):
+    def import_file(self, filename, source, title=None, artist=None, genres=None, relative_folder=None, bulk=False, progress_callback=None):
+        report = progress_callback or (lambda *args: None)
         extension = Path(filename).suffix.lower()
         if extension not in ALL_EXTENSIONS:
             raise ValueError(f"Unsupported media type: {extension or 'none'}")
@@ -2614,6 +2638,7 @@ class LibraryService:
         try:
             with tempfile.NamedTemporaryFile(dir=staging, suffix=extension, delete=False) as output:
                 temporary = Path(output.name)
+                report("Copying file", 0)
                 while True:
                     block = source.read(1024 * 1024)
                     if not block:
@@ -2623,13 +2648,18 @@ class LibraryService:
                         raise ValueError("File exceeds the 20 GB limit")
                     digest.update(block)
                     output.write(block)
+                    report("Copying file", size)
+                report("Flushing file to disk", size)
                 output.flush()
                 os.fsync(output.fileno())
+            report("Checking for duplicates", size)
             existing = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (digest.hexdigest(),)).fetchone()
             if existing:
                 raise DuplicateMediaError(self.get_track(existing["id"]))
             # Use the original filename for fallback title/artist detection.
+            report("Reading embedded metadata", size)
             metadata = inspect_media(temporary, filename=filename, analyze=not bulk)
+            report("Saving file to master drive", size)
             # Exclusive creation prevents concurrent imports overwriting a file.
             while True:
                 try:
@@ -2658,6 +2688,7 @@ class LibraryService:
         if slow_jam:
             final_genres = canonical_genres(final_genres + ["Slow Jam"])
         decade = self.decade(metadata["year"])
+        report("Saving library database", size)
         try:
             cursor = self.db.execute(
                 """INSERT INTO tracks

@@ -45,9 +45,9 @@
     </section>
     <section class="upload-queue" id="drive-import-panel" hidden>
       <div class="upload-title"><b id="drive-import-title">USB drive import</b><span id="drive-import-count"></span></div>
-      <div class="upload-meter-label"><span id="drive-import-current"></span><b id="drive-import-percent">0%</b></div>
+      <div class="upload-meter-label"><span>Overall file progress</span><b id="drive-import-percent">0%</b></div>
       <progress id="drive-import-progress" max="100" value="0" style="width:100%"></progress>
-      <p id="drive-import-detail" aria-live="polite"></p>
+      <div class="upload-meter-label"><span id="drive-import-current"></span><b id="drive-import-file-percent">0%</b></div><progress id="drive-import-file-progress" max="100" value="0" style="width:100%"></progress><p id="drive-import-phase" role="status"></p><small id="drive-import-bytes"></small><p id="drive-import-detail" aria-live="polite"></p>
       <div class="settings-tools"><button type="button" id="drive-import-pause">Pause</button><button type="button" id="drive-import-resume">Resume</button><button type="button" id="drive-import-cancel">Cancel</button><button type="button" id="drive-import-dismiss" hidden>Dismiss</button></div>
     </section>
     <section class="bpm-scan-panel" id="bpm-scan-panel" hidden>
