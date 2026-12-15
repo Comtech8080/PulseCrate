@@ -2,6 +2,7 @@ import html
 import json
 import re
 import threading
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -214,6 +215,71 @@ class ChartService:
         if not candidates:
             raise ValueError("Line dancing chart returned no tracks")
         return max(candidates, key=len)[:100]
+
+    def _copperknob_rows(self, url, max_pages=10):
+        class TextParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.lines = []
+            def handle_data(self, data):
+                if data.strip():
+                    self.lines.append(data.strip())
+        rows, seen = [], set()
+        for page in range(max_pages):
+            parser = TextParser()
+            parser.feed(self._request(url + "?Order=Original&Search=&recnum=" + str(page * 20)).decode("utf-8", errors="replace"))
+            added = 0
+            for i, line in enumerate(parser.lines):
+                if line == "Music:":
+                    line = line + " " + (parser.lines[i+1] if i+1 < len(parser.lines) else "")
+                if not line.startswith("Music:"):
+                    continue
+                value = re.split(r"\s+:\s*\(", line[6:].strip(), maxsplit=1)[0]
+                if " - " not in value or len(value) > 200:
+                    continue
+                title, artist = (x.strip() for x in value.rsplit(" - ", 1))
+                key = (title.casefold(), artist.casefold())
+                if not title or not artist or key in seen:
+                    continue
+                seen.add(key)
+                rows.append({"rank": len(rows)+1, "title": title, "artist": artist})
+                added += 1
+            if not added:
+                break
+        if not rows:
+            raise ValueError("No parseable CopperKnob music entries")
+        return rows
+
+    def _expanded_line_sources(self, party):
+        definitions = [
+            ("popular", "CopperKnob popular line dances", "https://www.copperknob.co.uk/lists/XN769V3/popular-line-dances"),
+            ("history_2025", "CopperKnob 2025 popular dances", "https://www.copperknob.co.uk/lists/325ZPXK/copperknob-2025-most-popular"),
+        ]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        entries = [party]
+        with sqlite3.connect(self.path.parent / "line-dancing.sqlite3") as db:
+            db.execute("CREATE TABLE IF NOT EXISTS chart_sources (key TEXT PRIMARY KEY, rows_json TEXT, updated_at TEXT)")
+            for key, name, url in definitions:
+                saved = db.execute("SELECT rows_json,updated_at FROM chart_sources WHERE key=?", (key,)).fetchone()
+                rows = json.loads(saved[0]) if saved else []
+                error = ""
+                if not saved or now() - datetime.fromisoformat(saved[1]) >= timedelta(days=7):
+                    try:
+                        rows = self._copperknob_rows(url)
+                        db.execute("INSERT OR REPLACE INTO chart_sources VALUES (?,?,?)", (key,json.dumps(rows),now().isoformat()))
+                    except Exception as exc:
+                        error = str(exc)
+                entries.append({"key":key,"name":name,"url":url,"rows":rows,"error":error})
+        unique = {}
+        for source in entries:
+            for row in source["rows"]:
+                key = tuple(re.sub(r"\W+", " ", row[field].casefold()).strip() for field in ("title","artist"))
+                item = unique.setdefault(key, {**row,"points":0})
+                item["points"] += 1 / (10 + row["rank"])
+        combined = sorted(unique.values(), key=lambda row: (-row["points"],row["title"].casefold()))[:1000]
+        for rank, row in enumerate(combined, 1):
+            row["rank"] = rank
+        return [{"key":"combined","name":"PulseCrate combined line dancing (up to 1000)","url":self.LINE_DANCE_URL,"rows":combined}] + entries
 
     def _latin_request_chart(self):
         parser = ChartTableParser()
@@ -447,7 +513,7 @@ class ChartService:
             current_year = now().year
             sources = {}
 
-            sources["line_dancing"] = [collect("line_dancing", "wedj", "WeDJ wedding line dance requests", self.LINE_DANCE_URL, self._line_dance_chart)]
+            sources["line_dancing"] = self._expanded_line_sources(collect("line_dancing", "wedj", "WeDJ wedding line dance requests", self.LINE_DANCE_URL, self._line_dance_chart))
             sources["top100"] = [
                 collect("top100", "deezer", "Deezer Charts", self.TOP_URL, self._top_chart),
                 collect("top100", "itunes", "iTunes Top 100 (US)", self.itunes_url("us"), lambda: self._itunes_chart("us")),
