@@ -81,6 +81,15 @@ class LibraryService:
         }
         self._drive_import_lock = threading.Lock()
         self._drive_import_status = {"stage": "idle"}
+        self._drive_import_checkpoint = Path(data_dir) / "drive-import-status.json"
+        try:
+            saved = json.loads(self._drive_import_checkpoint.read_text())
+            if saved.get("job_id"):
+                if saved.get("stage") in {"scanning", "importing", "paused"}:
+                    saved.update(stage="interrupted", error="Import interrupted. Start the same folder again to skip previously imported files.")
+                self._drive_import_status = saved
+        except (OSError, ValueError):
+            pass
         self._drive_import_pause = threading.Event()
         self._drive_import_cancel = threading.Event()
         self._migration_lock = threading.Lock()
@@ -1641,6 +1650,14 @@ class LibraryService:
             }
         return {"request_id": request_id, "stage": "queued"}
 
+    def save_drive_import_status(self):
+        try:
+            temp = self._drive_import_checkpoint.with_suffix(".tmp")
+            temp.write_text(json.dumps(self._drive_import_status))
+            temp.replace(self._drive_import_checkpoint)
+        except OSError:
+            pass
+
     def drive_import_status(self):
         return dict(self._drive_import_status)
 
@@ -1676,13 +1693,26 @@ class LibraryService:
         self._drive_import_pause.clear()
         self._drive_import_cancel.clear()
         self._drive_import_status = {"job_id": uuid.uuid4().hex, "stage": "scanning", "source": source_path, "folder": folder, "total": 0, "processed": 0, "imported": 0, "duplicates": 0, "errors": 0, "percent": 0}
+        self.save_drive_import_status()
         def run():
             try:
-                self.import_drive(source_path, folder, self._drive_import_status, app_lock)
+                database = connect(self.config["database"])
+                try:
+                    import copy
+                    worker = copy.copy(self)
+                    worker.db = database
+                    worker.config = dict(self.config)
+                    worker.import_drive(source_path, folder, self._drive_import_status, None)
+                finally:
+                    database.close()
             except Exception as exc:
                 self._drive_import_status.update(stage="failed", error=str(exc))
             finally:
+                self.save_drive_import_status()
                 self._drive_import_lock.release()
+                self.start_bpm_scan()
+                self.start_popularity_scan()
+                threading.Thread(target=self.analyze_existing_cues, daemon=True).start()
         try:
             threading.Thread(target=run, daemon=True).start()
         except Exception:
@@ -1755,7 +1785,7 @@ class LibraryService:
             try:
                 with (app_lock if app_lock is not None else nullcontext()):
                     with path.open("rb") as source:
-                        imported.append(self.import_file(path.name, source, relative_folder=path.relative_to(root).parent))
+                        imported.append(self.import_file(path.name, source, relative_folder=path.relative_to(root).parent, bulk=True))
                 transferred += path.stat().st_size
             except DuplicateMediaError as exc:
                 duplicates.append({"file": relative, "track": exc.track})
@@ -1768,6 +1798,7 @@ class LibraryService:
                                 percent=round(100 * processed / max(1, len(media)), 1),
                                 bytes_per_second=round(transferred / elapsed),
                                 eta_seconds=round(elapsed / max(1, processed) * (len(media) - processed)))
+                self.save_drive_import_status()
         if progress is not None:
             progress.update(stage="cancelled" if self._drive_import_cancel.is_set() else "complete", current_file="")
             if progress["stage"] == "complete":
@@ -2556,7 +2587,7 @@ class LibraryService:
                 self.db.rollback()
         return count
 
-    def import_file(self, filename, source, title=None, artist=None, genres=None, relative_folder=None):
+    def import_file(self, filename, source, title=None, artist=None, genres=None, relative_folder=None, bulk=False):
         extension = Path(filename).suffix.lower()
         if extension not in ALL_EXTENSIONS:
             raise ValueError(f"Unsupported media type: {extension or 'none'}")
@@ -2575,22 +2606,47 @@ class LibraryService:
             counter += 1
         digest = hashlib.sha256()
         size = 0
-        with destination.open("wb") as output:
+        # Write to a private temporary file; incomplete media is never published.
+        import tempfile
+        staging = incoming / ".pulsecrate-import"
+        staging.mkdir(exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=staging, suffix=extension, delete=False) as output:
+                temporary = Path(output.name)
+                while True:
+                    block = source.read(1024 * 1024)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > 20 * 1024 * 1024 * 1024:
+                        raise ValueError("File exceeds the 20 GB limit")
+                    digest.update(block)
+                    output.write(block)
+                output.flush()
+                os.fsync(output.fileno())
+            existing = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (digest.hexdigest(),)).fetchone()
+            if existing:
+                raise DuplicateMediaError(self.get_track(existing["id"]))
+            # Use the original filename for fallback title/artist detection.
+            metadata = inspect_media(temporary, filename=filename, analyze=not bulk)
+            # Exclusive creation prevents concurrent imports overwriting a file.
             while True:
-                block = source.read(1024 * 1024)
-                if not block:
+                try:
+                    with destination.open("xb"):
+                        pass
                     break
-                size += len(block)
-                if size > 20 * 1024 * 1024 * 1024:
-                    destination.unlink(missing_ok=True)
-                    raise ValueError("File exceeds the 20 GB limit")
-                digest.update(block)
-                output.write(block)
-        existing = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (digest.hexdigest(),)).fetchone()
-        if existing:
-            destination.unlink(missing_ok=True)
-            raise DuplicateMediaError(self.get_track(existing["id"]))
-        metadata = inspect_media(destination)
+                except FileExistsError:
+                    destination = incoming / f"{safe_filename(Path(filename).stem)} ({counter}){extension}"
+                    counter += 1
+            try:
+                temporary.replace(destination)
+            except OSError:
+                destination.unlink(missing_ok=True)
+                raise
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         embedded_genres = metadata["genres"]
         final_genres = canonical_genres(genres if genres is not None else [genre for genre in embedded_genres if is_musical_genre(genre)])
         final_title = (title or metadata["title"]).strip()[:300] or "Untitled"
@@ -2625,10 +2681,19 @@ class LibraryService:
             )
             self.db.commit()
         except sqlite3.IntegrityError:
+            self.db.rollback()
             destination.unlink(missing_ok=True)
             existing = self.db.execute("SELECT id FROM tracks WHERE sha256=?", (digest.hexdigest(),)).fetchone()
-            raise DuplicateMediaError(self.get_track(existing["id"]))
+            if existing:
+                raise DuplicateMediaError(self.get_track(existing["id"]))
+            raise
+        except Exception:
+            self.db.rollback()
+            destination.unlink(missing_ok=True)
+            raise
         track = self.get_track(cursor.lastrowid)
+        if bulk:
+            return track
         # The database row and file are committed. Tag or descriptor failures
         # must not falsely report an unsuccessful import.
         warnings = []

@@ -265,9 +265,9 @@ def canonical_genres(values):
     return result
 
 
-def inspect_media(path):
+def inspect_media(path, filename=None, analyze=True):
     path = Path(path)
-    stem = path.stem
+    stem = Path(filename).stem if filename else path.stem
     artist, title = ("Unknown artist", stem)
     if " - " in stem:
         artist, title = stem.split(" - ", 1)
@@ -284,7 +284,7 @@ def inspect_media(path):
         embedded_bpm = round(float(str(raw_bpm).split()[0]), 2) if raw_bpm else None
     except (TypeError, ValueError):
         embedded_bpm = None
-    detected_bpm, bpm_confidence = detect_bpm(path)
+    detected_bpm, bpm_confidence = detect_bpm(path) if analyze else (None, 0)
     if detected_bpm is not None:
         bpm = detected_bpm
         bpm_source = "analyzed"
@@ -306,7 +306,7 @@ def inspect_media(path):
         "bpm_confidence": bpm_confidence,
         "embedded_bpm": embedded_bpm,
         "analyzed_bpm": detected_bpm,
-        "analyzed_cues": detect_cues(path, duration, bpm),
+        "analyzed_cues": detect_cues(path, duration, bpm) if analyze else [],
     }
 
 
