@@ -250,6 +250,75 @@ class ChartService:
             raise ValueError("No parseable CopperKnob music entries")
         return rows
 
+    LINE_LIBRARY_URL = "https://linedancin.net/alpha_list.php"
+
+    @staticmethod
+    def _line_title_key(value):
+        return re.sub(r"[^\w]+", " ", str(value or "").casefold()).strip()
+
+    def _line_library_rows(self):
+        parser = ChartTableParser()
+        parser.feed(self._request(self.LINE_LIBRARY_URL).decode("utf-8", errors="replace"))
+        rows, seen = [], set()
+        for _, table in parser.tables:
+            song_column = None
+            for row in table:
+                labels = [cell.casefold().strip() for cell in row]
+                if "song" in labels and "line dance" in labels:
+                    song_column = labels.index("song")
+                    continue
+                if song_column is None or len(row) <= song_column:
+                    continue
+                title = row[song_column].strip()
+                key = self._line_title_key(title)
+                if not key or key in {"n a", "song", "unknown"} or key in seen:
+                    continue
+                seen.add(key)
+                rows.append({"rank":len(rows)+1,"title":title,"artist":""})
+        if not rows:
+            raise ValueError("LineDancin.net returned no song rows")
+        return rows
+
+    def _line_artist_candidates(self, title):
+        # Title-only searches provide suggestions, not verified dance recording identities.
+        payload = json.loads(self._request("https://api.deezer.com/search?limit=15&q=" + quote('track:"'+title+'"'), timeout=8))
+        candidates = {}
+        for item in payload.get("data", []):
+            if self._line_title_key(item.get("title_short") or item.get("title")) != self._line_title_key(title):
+                continue
+            artist = (item.get("artist") or {}).get("name")
+            if artist:
+                candidates[self._line_title_key(artist)] = artist
+        return list(candidates.values())[:5]
+
+    def _enrich_line_library(self, db, rows, entries):
+        known = {}
+        for source in entries:
+            for row in source["rows"]:
+                if row.get("artist"):
+                    known.setdefault(self._line_title_key(row["title"]), {})[self._line_title_key(row["artist"])] = row["artist"]
+        db.execute("CREATE TABLE IF NOT EXISTS artist_lookup (title_key TEXT PRIMARY KEY, candidates TEXT, updated_at TEXT)")
+        budget = 15
+        for row in rows:
+            key = self._line_title_key(row["title"])
+            artists = list(known.get(key, {}).values())
+            if len(artists) == 1:
+                row["artist"] = artists[0]
+                row["artist_status"] = "matched_chart"
+                continue
+            saved = db.execute("SELECT candidates,updated_at FROM artist_lookup WHERE title_key=?", (key,)).fetchone()
+            candidates = json.loads(saved[0]) if saved else []
+            if not artists and budget and (not saved or now() - datetime.fromisoformat(saved[1]) >= timedelta(days=30)):
+                budget -= 1
+                try:
+                    candidates = self._line_artist_candidates(row["title"])
+                    db.execute("INSERT OR REPLACE INTO artist_lookup VALUES (?,?,?)", (key,json.dumps(candidates),now().isoformat()))
+                except Exception:
+                    pass
+            row["artist_candidates"] = artists or candidates
+            row["artist_status"] = "unverified"
+        return rows
+
     def _expanded_line_sources(self, party):
         definitions = [
             ("popular", "CopperKnob popular line dances", "https://www.copperknob.co.uk/lists/XN769V3/popular-line-dances"),
@@ -270,12 +339,24 @@ class ChartService:
                     except Exception as exc:
                         error = str(exc)
                 entries.append({"key":key,"name":name,"url":url,"rows":rows,"error":error})
+            key = "linedancin"
+            saved = db.execute("SELECT rows_json,updated_at FROM chart_sources WHERE key=?", (key,)).fetchone()
+            rows = json.loads(saved[0]) if saved else []
+            error = ""
+            if not saved or now() - datetime.fromisoformat(saved[1]) >= timedelta(days=7):
+                try:
+                    rows = self._line_library_rows()
+                    db.execute("INSERT OR REPLACE INTO chart_sources VALUES (?,?,?)", (key,json.dumps(rows),now().isoformat()))
+                except Exception as exc:
+                    error = str(exc)
+            rows = self._enrich_line_library(db, rows, entries)
+            entries.append({"key":key,"name":"LineDancin.net alphabetical song library","url":self.LINE_LIBRARY_URL,"rows":rows,"error":error})
         unique = {}
         for source in entries:
             for row in source["rows"]:
                 key = tuple(re.sub(r"\W+", " ", row[field].casefold()).strip() for field in ("title","artist"))
                 item = unique.setdefault(key, {**row,"points":0})
-                item["points"] += 1 / (10 + row["rank"])
+                item["points"] += 0 if source["key"] == "linedancin" else 1 / (10 + row["rank"])
         combined = sorted(unique.values(), key=lambda row: (-row["points"],row["title"].casefold()))[:1000]
         for rank, row in enumerate(combined, 1):
             row["rank"] = rank
