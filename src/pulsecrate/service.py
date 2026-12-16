@@ -104,6 +104,8 @@ class LibraryService:
         self._xtendamix_queue_running = False
         self._genre_format_lock = threading.Lock()
         self._genre_format_status = {"stage":"idle","total":0,"processed":0,"fixed":0,"unchanged":0,"skipped":0,"failed":0,"percent":0,"current_file":"","errors":[]}
+        self._genre_scan_lock = threading.Lock()
+        self._genre_scan_status = {"stage": "idle"}
         self._popularity_scan_lock = threading.Lock()
         self._popularity_scan_status = {
             "stage": "idle", "total": 0, "processed": 0, "checked": 0, "failed": 0,
@@ -1730,7 +1732,8 @@ class LibraryService:
                 self.save_drive_import_status()
                 self._drive_import_lock.release()
                 self.start_bpm_scan()
-                self.start_popularity_scan()
+                self.start_popularity_scan(force=False)
+                self.start_genre_scan()
                 threading.Thread(target=self.analyze_existing_cues, daemon=True).start()
         try:
             threading.Thread(target=run, daemon=True).start()
@@ -2466,6 +2469,66 @@ class LibraryService:
     def bpm_scan_status(self):
         return dict(self._bpm_scan_status)
 
+    def genre_scan_status(self):
+        return dict(self._genre_scan_status)
+
+    def start_genre_scan(self, retry=False):
+        if not self._genre_scan_lock.acquire(blocking=False):
+            return self.genre_scan_status()
+        self._genre_scan_status = {"job_id": uuid.uuid4().hex, "stage": "queued", "percent": 0}
+        try:
+            threading.Thread(target=self._run_genre_scan, args=(retry,), daemon=True).start()
+        except Exception:
+            self._genre_scan_lock.release()
+            raise
+        return self.genre_scan_status()
+
+    def _run_genre_scan(self, retry):
+        import time
+        status = self._genre_scan_status
+        database = None
+        try:
+            database = connect(self.config["database"])
+            import copy
+            worker = copy.copy(self)
+            worker.db = database
+            worker.config = dict(self.config)
+            settings = worker.get_settings()
+            if settings["genre_mode"] == "off":
+                status.update(stage="idle", message="Online genre detection is disabled.")
+                return
+            rows = database.execute(
+                "SELECT id,title,artist FROM tracks WHERE genre_lookup_at IS NULL OR genre_lookup_status='pending' "
+                "OR (? AND genre_lookup_status IN ('unavailable','not_found')) ORDER BY id", (int(retry),)
+            ).fetchall()
+            total = len(rows)
+            status.update(stage="scanning", total=total, processed=0, checked=0, matched=0, conflicts=0, failed=0)
+            for index, row in enumerate(rows, 1):
+                status["current_file"] = f"{row['artist']} - {row['title']}"
+                try:
+                    updated = worker.detect_genres(row["id"])
+                    result = updated.get("genre_lookup_status")
+                    status["checked"] += 1
+                    if result == "found":
+                        status["matched"] += 1
+                    elif result == "review_required":
+                        status["conflicts"] += 1
+                    elif result == "unavailable":
+                        status["failed"] += 1
+                except Exception as exc:
+                    database.rollback()
+                    status["failed"] += 1
+                    status["message"] = str(exc)
+                status.update(processed=index, percent=round(index * 100 / total))
+                time.sleep(1)
+            status.update(stage="complete", percent=100, current_file="", message="Genre and release year scan complete.")
+        except Exception as exc:
+            status.update(stage="failed", message=str(exc))
+        finally:
+            if database is not None:
+                database.close()
+            self._genre_scan_lock.release()
+
     def analyze_existing_popularity(self, force=False):
         """Backfill online popularity for tracks that have never been checked."""
         if not self._popularity_scan_lock.acquire(blocking=False):
@@ -2492,11 +2555,13 @@ class LibraryService:
             ).fetchall()
             total = len(rows)
             self._popularity_scan_status = {
+                "job_id": self._popularity_scan_status.get("job_id") or uuid.uuid4().hex,
                 "stage": "scanning" if total else "complete", "total": total,
                 "processed": 0, "checked": 0, "failed": 0,
                 "percent": 0 if total else 100, "current_file": "",
                 "message": "Scanning tracks without a popularity check." if total else "Every track already has a popularity check.",
             }
+            import time
             for index, row in enumerate(rows, 1):
                 self._popularity_scan_status["current_file"] = f"{row['title']} - {row['artist']}"
                 self._popularity_scan_status["message"] = f"Checking popularity for {row['title']}"
@@ -2515,6 +2580,7 @@ class LibraryService:
                     self._popularity_scan_status["failed"] += 1
                 self._popularity_scan_status["processed"] = index
                 self._popularity_scan_status["percent"] = round(index / total * 100)
+                time.sleep(1)
             self._popularity_scan_status.update({
                 "stage": "complete", "percent": 100, "current_file": "",
                 "message": f"Popularity scan complete. {self._popularity_scan_status['checked']} of {total} tracks checked.",
@@ -2588,15 +2654,16 @@ class LibraryService:
                 database.close()
             self._genre_format_lock.release()
 
-    def start_popularity_scan(self):
+    def start_popularity_scan(self, force=True):
         """Start or safely retry the background popularity scan."""
-        if self._popularity_scan_lock.locked():
+        if self._popularity_scan_lock.locked() or self._popularity_scan_status.get("stage") == "queued":
             return self.popularity_scan_status()
         self._popularity_scan_status.update({
             "stage": "queued", "percent": 0, "current_file": "",
+            "job_id": uuid.uuid4().hex,
             "message": "Automatic popularity scan is starting.",
         })
-        threading.Thread(target=self.analyze_existing_popularity, kwargs={"force": True}, daemon=True).start()
+        threading.Thread(target=self.analyze_existing_popularity, kwargs={"force": force}, daemon=True).start()
         return self.popularity_scan_status()
 
     def popularity_scan_status(self):
