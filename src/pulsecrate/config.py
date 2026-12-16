@@ -29,6 +29,9 @@ def local_library_database(data_dir, active_drive):
     key = Path(active_drive).name + "-" + hashlib.sha256(str(Path(active_drive).resolve()).encode()).hexdigest()[:12]
     local = Path(data_dir) / "databases" / key / "pulsecrate.db"
     local.parent.mkdir(parents=True, exist_ok=True)
+    snapshot = portable.with_name("pulsecrate-local-backup.db")
+    if snapshot.exists() and (not portable.exists() or snapshot.stat().st_mtime > portable.stat().st_mtime):
+        portable = snapshot
     if not local.exists() and portable.exists():
         fd, name = tempfile.mkstemp(prefix="migration-", suffix=".db", dir=local.parent)
         os.close(fd)
