@@ -1,5 +1,7 @@
 import json
 import threading
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 import time
 from collections import OrderedDict
 import re
@@ -104,7 +106,37 @@ class MusicBrainzGenreDetector:
         self._cooldown = {}
         self._failures = {}
         self._cache = OrderedDict()
-        self.current_provider = ''
+        self._active = {}
+        self._diagnostics = {}
+        self._cache_lock = threading.Lock()
+        self._cache_path = None
+        self._provider_pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix='catalogue')
+
+    @property
+    def current_provider(self):
+        return ', '.join(sorted(self._active.copy()))
+
+    def diagnostics(self):
+        return self._diagnostics.copy()
+
+    def set_cache_path(self, path):
+        self._cache_path = str(path)
+        with sqlite3.connect(self._cache_path, timeout=2) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS responses (url TEXT PRIMARY KEY, timestamp REAL, body TEXT)')
+            db.execute('DELETE FROM responses WHERE timestamp < ?', (time.time()-86400*7,))
+
+    def _disk_cache(self, url, data=None):
+        if not self._cache_path:
+            return None
+        try:
+            with sqlite3.connect(self._cache_path, timeout=2) as db:
+                if data is not None:
+                    db.execute('INSERT OR REPLACE INTO responses VALUES (?,?,?)', (url,time.time(),json.dumps(data)))
+                else:
+                    row = db.execute('SELECT body FROM responses WHERE url=? AND timestamp>?', (url,time.time()-86400*7)).fetchone()
+                    return json.loads(row[0]) if row else None
+        except (sqlite3.Error, ValueError):
+            return None
 
     def _request(self, url):
         request = Request(url, headers={
@@ -114,22 +146,30 @@ class MusicBrainzGenreDetector:
         provider = "MusicBrainz" if "musicbrainz.org/" in url else "Apple"
         with self._provider_locks[provider]:
             now = time.monotonic()
-            cached = self._cache.get(url)
-            if cached and now - cached[0] < 86400:
-                self._cache.move_to_end(url)
-                return cached[1]
+            with self._cache_lock:
+                cached = self._cache.get(url)
+                if cached and now - cached[0] < 86400:
+                    self._cache.move_to_end(url)
+                    return cached[1]
+            disk = self._disk_cache(url)
+            if disk is not None:
+                return disk
             if now < self._cooldown.get(provider, 0):
                 raise TimeoutError(provider + " temporarily cooling down")
             if self.opener is urlopen:
                 time.sleep(max(0, self._next_request.get(provider, 0) - now))
-            self.current_provider = provider
+            self._active[provider] = True
+            started = time.monotonic()
+            self._next_request[provider] = started + (1.05 if provider == "MusicBrainz" else 3.1)
             try:
                 with self.opener(request, timeout=self.timeout) as response:
                     data = json.loads(response.read().decode("utf-8"))
                 self._failures[provider] = 0
-                self._cache[url] = (time.monotonic(), data)
-                while len(self._cache) > 4096:
-                    self._cache.popitem(last=False)
+                with self._cache_lock:
+                    self._cache[url] = (time.monotonic(), data)
+                    while len(self._cache) > 4096:
+                        self._cache.popitem(last=False)
+                self._disk_cache(url, data)
                 return data
             except (HTTPError, URLError, TimeoutError, OSError, ValueError):
                 failures = self._failures.get(provider, 0) + 1
@@ -138,8 +178,8 @@ class MusicBrainzGenreDetector:
                     self._cooldown[provider] = time.monotonic() + 60
                 raise
             finally:
-                self._next_request[provider] = time.monotonic() + (1.05 if provider == "MusicBrainz" else 3.1)
-                self.current_provider = ""
+                self._diagnostics[provider] = {"seconds": round(time.monotonic()-started, 2), "failures": self._failures.get(provider,0)}
+                self._active.pop(provider, None)
 
     def _get(self, path, params):
         return self._request(
@@ -197,6 +237,7 @@ class MusicBrainzGenreDetector:
 
         provider_errors, candidates = [], []
         query = f'recording:"{title.replace(chr(34), "")}" AND artist:"{artist.replace(chr(34), "")}"'
+        apple_future = self._provider_pool.submit(self._get_itunes, artist, title)
         try:
             data = self._get("recording/", {"query": query, "limit": 10})
             for recording in data.get("recordings") or []:
@@ -225,7 +266,7 @@ class MusicBrainzGenreDetector:
         apple_artist_genres = {}
         artist_lookups = 0
         try:
-            itunes = self._get_itunes(artist, title)
+            itunes = apple_future.result()
             for item in itunes.get("results") or []:
                 score = self._candidate_score(
                     artist, title, collaborators, item.get("artistName"), item.get("trackName")
@@ -260,7 +301,7 @@ class MusicBrainzGenreDetector:
         candidates.sort(key=lambda item: item["score"], reverse=True)
         reliable = [item for item in candidates if item["score"] >= 80]
         if not reliable:
-            status = "unavailable" if len(provider_errors) == 2 else "not_found"
+            status = "unavailable" if provider_errors else "not_found"
             detail = f" Provider status: {'; '.join(provider_errors)}." if provider_errors else ""
             return {
                 "status": status, "source": self.source, "genres": [],
