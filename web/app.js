@@ -192,6 +192,35 @@ function showBpmScan(status){const panel=$("bpm-scan-panel"),catalogue=state.vie
 async function startBpmScan(){const button=$("bpm-scan-retry");button.disabled=true;try{showBpmScan(await api("/api/bpm-scan",{method:"POST"}))}catch(error){toast(error.message)}finally{button.disabled=false}}
 async function pollBpmScan(){try{let status=await api("/api/bpm-scan");if(status.stage==="idle")status=await api("/api/bpm-scan",{method:"POST"});const wasScanning=["queued","scanning"].includes(lastBpmScanStage);showBpmScan(status);lastBpmScanStage=status.stage;if(wasScanning&&status.stage==="complete"){[state.tracks,state.dashboard]=await Promise.all([api("/api/tracks"),api("/api/dashboard")]);if(state.selected)state.selected=state.tracks.find(track=>track.id===state.selected.id)||state.selected;render();toast("Automatic BPM scan complete")}}catch{}}
 $("bpm-scan-retry").onclick=startBpmScan;$("bpm-scan-dismiss").onclick=()=>{dismissedBpmScan=lastBpmScanJob;storeDismissedJob("pulsecrate-dismissed-bpm-scan",dismissedBpmScan);$("bpm-scan-panel").hidden=true};
+const onlineScanJobs={genre:{},popularity:{}};
+async function refreshOnlineScans(){
+  for(const type of Object.keys(onlineScanJobs)){
+    const job=onlineScanJobs[type],prefix=type+"-auto-",panel=$(prefix+"panel");
+    if(job.polling)continue;
+    job.polling=true;
+    try{
+      const s=await api("/api/"+type+"-scan"),terminal=["complete","failed"].includes(s.stage),active=["queued","scanning"].includes(s.stage);
+      const oldStage=job.stage;
+      job.stage=s.stage;job.id=s.job_id||"";
+      panel.hidden=s.stage==="idle"||state.view==="charts"||state.view==="spotify"||(terminal&&job.id&&readDismissedJob("pulsecrate-dismissed-"+type+"-scan")===job.id);
+      panel.classList.toggle("complete",s.stage==="complete");panel.classList.toggle("failed",s.stage==="failed");
+      $(prefix+"retry").hidden=!terminal;$(prefix+"dismiss").hidden=!terminal;
+      $(prefix+"count").textContent=(s.processed||0)+" / "+(s.total||0)+" checked · "+(type==="genre"?(s.matched||0)+" matched · "+(s.conflicts||0)+" conflicts":(s.checked||0)+" completed")+" · "+(s.failed||0)+" failed";
+      $(prefix+"file").textContent=s.current_file||s.stage;
+      $(prefix+"percent").textContent=(s.percent||0)+"%";$(prefix+"progress").style.width=(s.percent||0)+"%";
+      $(prefix+"message").textContent=s.message||"Online metadata lookup running.";
+      if(["queued","scanning"].includes(oldStage)&&terminal){job.refresh=true;}
+      if(job.refresh&&terminal){job.refresh=false;api("/api/tracks").then(tracks=>{if(!state.selected){state.tracks=tracks;render()}else{const selected=state.selected;state.tracks=tracks.map(t=>t.id===selected.id?selected:t);render()}}).catch(()=>{});}
+    }catch{}finally{job.polling=false}
+  }
+}
+for(const type of Object.keys(onlineScanJobs)){
+  const prefix=type+"-auto-";
+  $(prefix+"dismiss").onclick=()=>{storeDismissedJob("pulsecrate-dismissed-"+type+"-scan",onlineScanJobs[type].id||"");$(prefix+"panel").hidden=true};
+  $(prefix+"retry").onclick=async()=>{try{await api("/api/"+type+"-scan",{method:"POST"});await refreshOnlineScans()}catch(e){toast(e.message)}};
+}
+setInterval(refreshOnlineScans,3000);
+refreshOnlineScans();
 const appearanceDefaults={"theme":"neon","primary":"#7c51ff","accent":"#16d5a6","density":"standard","font":14,"radius":9,"glow":35,"animations":true},appearancePalettes={"neon":["#0a0b10","#12141c","#7c51ff","#16d5a6"],"midnight":["#09101d","#142238","#428bff","#24d1cb"],"red":["#100b0e","#211418","#e94b59","#24d39a"],"emerald":["#09120f","#13221c","#22a876","#65e4ae"],"sunset":["#15100e","#251b18","#ec8647","#eec15c"],"amoled":["#000000","#0d0d12","#9d5cff","#16d5a6"],"light":["#f1f3f8","#ffffff","#6840ce","#087c59"]};
 let savedAppearance={...appearanceDefaults},activeAppearance={...appearanceDefaults};
 function applyAppearance(value){const a={...appearanceDefaults,...value};activeAppearance=a;const theme=a.theme==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"neon"):a.theme;const palette=appearancePalettes[theme]||[appearancePalettes.neon[0],appearancePalettes.neon[1],a.primary,a.accent];const root=document.documentElement;root.dataset.theme=theme;root.dataset.density=a.density;root.dataset.animations=String(a.animations);for(const [key,val] of Object.entries({"--bg":palette[0],"--panel":palette[1],"--violet":palette[2],"--green":palette[3],"--ui-font":a.font+"px","--ui-radius":a.radius+"px","--ui-glow":a.glow+"%"}))root.style.setProperty(key,val);root.style.colorScheme=theme==="light"?"light":"dark";}
