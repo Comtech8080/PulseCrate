@@ -38,7 +38,8 @@ class App:
         self.lock = threading.RLock()
         threading.Thread(target=self.refresh_charts_and_tags, daemon=True).start()
         self.service.start_bpm_scan()
-        self.service.start_popularity_scan()
+        self.service.start_popularity_scan(force=False)
+        self.service.start_genre_scan()
         threading.Thread(target=self.service.analyze_existing_cues, daemon=True).start()
 
     def refresh_charts_and_tags(self):
@@ -152,6 +153,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json_response(self.app.service.bpm_scan_status())
         if parsed.path == "/api/genre-format-scan":
             return self.json_response(self.app.service.genre_format_status())
+        if parsed.path == "/api/genre-scan":
+            return self.json_response(self.app.service.genre_scan_status())
         if parsed.path == "/api/popularity-scan":
             return self.json_response(self.app.service.popularity_scan_status())
         if parsed.path == "/api/charts/decade":
@@ -347,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response(self.app.service.start_bpm_scan(), 202)
             if parsed.path == "/api/genre-format-scan":
                 return self.json_response(self.app.service.start_genre_format_scan(), 202)
+            if parsed.path == "/api/genre-scan":
+                return self.json_response(self.app.service.start_genre_scan(retry=True), 202)
             if parsed.path == "/api/popularity-scan":
                 return self.json_response(self.app.service.start_popularity_scan(), 202)
             if parsed.path == "/api/upload/preflight":
