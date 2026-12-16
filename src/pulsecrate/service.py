@@ -1616,6 +1616,8 @@ class LibraryService:
         if blocker:
             raise ValueError(blocker)
 
+        if active:
+            self.snapshot_portable_database()
         work = self._eject_work_dir()
         request_path = work / "request.json"
         result_path = work / "result.json"
@@ -2006,10 +2008,42 @@ class LibraryService:
             except OSError:
                 pass
 
+    def snapshot_portable_database(self):
+        """Write a verified portable snapshot without copying live WAL files."""
+        value = self.config.get("portable_database")
+        root = self.config.get("active_drive_path")
+        if not value or not root or not os.path.ismount(root):
+            return
+        destination = Path(value)
+        # Preserve the original portable database until explicit conflict handling exists.
+        destination = destination.with_name("pulsecrate-local-backup.db")
+        temporary = destination.with_name("pulsecrate-local-backup-" + uuid.uuid4().hex + ".tmp")
+        try:
+            source = sqlite3.connect(self.config["database"], timeout=30)
+            try:
+                target = sqlite3.connect(temporary)
+                try:
+                    source.backup(target)
+                    if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                        raise OSError("Portable snapshot integrity check failed")
+                finally:
+                    target.close()
+            finally:
+                source.close()
+            if not os.path.ismount(root):
+                raise OSError("Portable drive disconnected")
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def backup_loop(self):
         import time
         while True:
             time.sleep(300)
+            try:
+                self.snapshot_portable_database()
+            except Exception as exc:
+                print(f"Portable database snapshot failed: {exc}", flush=True)
             try:
                 if self.backup_config().get("drive_id") and not getattr(self, "_backup_running", False):
                     self.start_backup()
