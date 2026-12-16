@@ -2470,7 +2470,9 @@ class LibraryService:
         return dict(self._bpm_scan_status)
 
     def genre_scan_status(self):
-        return dict(self._genre_scan_status)
+        status = dict(self._genre_scan_status)
+        status["provider"] = getattr(self.genre_detector, "current_provider", "")
+        return status
 
     def start_genre_scan(self, retry=False):
         if not self._genre_scan_lock.acquire(blocking=False):
@@ -2503,6 +2505,7 @@ class LibraryService:
             ).fetchall()
             total = len(rows)
             status.update(stage="scanning", total=total, processed=0, checked=0, matched=0, conflicts=0, failed=0)
+            started = time.monotonic()
             for index, row in enumerate(rows, 1):
                 status["current_file"] = f"{row['artist']} - {row['title']}"
                 try:
@@ -2519,9 +2522,11 @@ class LibraryService:
                     database.rollback()
                     status["failed"] += 1
                     status["message"] = str(exc)
-                status.update(processed=index, percent=round(index * 100 / total))
-                time.sleep(1)
-            status.update(stage="complete", percent=100, current_file="", message="Genre and release year scan complete.")
+                elapsed = max(0.001, time.monotonic() - started)
+                status.update(processed=index, percent=round(index * 100 / total),
+                              tracks_per_minute=round(index * 60 / elapsed, 1),
+                              eta_seconds=round((total - index) * elapsed / index))
+            status.update(stage="complete", percent=100, current_file="", eta_seconds=0, message="Genre and release year scan complete.")
         except Exception as exc:
             status.update(stage="failed", message=str(exc))
         finally:
