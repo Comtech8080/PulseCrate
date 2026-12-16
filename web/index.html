@@ -51,10 +51,22 @@
       <div class="settings-tools"><button type="button" id="drive-import-pause">Pause</button><button type="button" id="drive-import-resume">Resume</button><button type="button" id="drive-import-cancel">Cancel</button><button type="button" id="drive-import-dismiss" hidden>Dismiss</button></div>
     </section>
     <section class="bpm-scan-panel" id="bpm-scan-panel" hidden>
-      <div class="upload-title"><b>Automatic BPM scan</b><span><span id="bpm-scan-count">Preparing…</span><button type="button" id="bpm-scan-retry" hidden>Scan missing BPMs</button></span></div>
+      <div class="upload-title"><b>Automatic BPM scan</b><span><span id="bpm-scan-count">Preparing…</span><button type="button" id="bpm-scan-retry" hidden>Scan missing BPMs</button><button type="button" id="bpm-scan-dismiss" hidden>Dismiss</button></span></div>
       <div class="upload-meter-label"><span id="bpm-scan-file">Checking the library</span><b id="bpm-scan-percent">0%</b></div>
       <div class="progress-track"><i id="bpm-scan-progress"></i></div>
       <small id="bpm-scan-message">PulseCrate is finding tracks without an analyzed BPM.</small>
+    </section>
+    <section class="bpm-scan-panel" id="genre-auto-panel" hidden>
+      <div class="upload-title"><b>Automatic genre & release year scan</b><span><span id="genre-auto-count"></span><button type="button" id="genre-auto-retry">Scan again</button><button type="button" id="genre-auto-dismiss">Dismiss</button></span></div>
+      <div class="upload-meter-label"><span id="genre-auto-file"></span><b id="genre-auto-percent">0%</b></div>
+      <div class="progress-track"><i id="genre-auto-progress"></i></div>
+      <small id="genre-auto-message"></small>
+    </section>
+    <section class="bpm-scan-panel" id="popularity-auto-panel" hidden>
+      <div class="upload-title"><b>Automatic music popularity scan</b><span><span id="popularity-auto-count"></span><button type="button" id="popularity-auto-retry">Scan again</button><button type="button" id="popularity-auto-dismiss">Dismiss</button></span></div>
+      <div class="upload-meter-label"><span id="popularity-auto-file"></span><b id="popularity-auto-percent">0%</b></div>
+      <div class="progress-track"><i id="popularity-auto-progress"></i></div>
+      <small id="popularity-auto-message"></small>
     </section>
     <section class="stats dashboard-stats" id="dashboard-stats">
       <article data-stat-filter="tracks"><i class="purple">♫</i><span><small>Tracks</small><b id="total-count">0</b><em id="tracks-delta">No change</em></span><svg class="spark" id="tracks-trend" viewBox="0 0 100 28"></svg></article>

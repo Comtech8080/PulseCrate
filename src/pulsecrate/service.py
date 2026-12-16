@@ -104,12 +104,16 @@ class LibraryService:
         self._xtendamix_queue_running = False
         self._genre_format_lock = threading.Lock()
         self._genre_format_status = {"stage":"idle","total":0,"processed":0,"fixed":0,"unchanged":0,"skipped":0,"failed":0,"percent":0,"current_file":"","errors":[]}
+        self._genre_scan_lock = threading.Lock()
+        self._genre_scan_status = {"stage": "idle"}
         self._popularity_scan_lock = threading.Lock()
         self._popularity_scan_status = {
             "stage": "idle", "total": 0, "processed": 0, "checked": 0, "failed": 0,
             "percent": 0, "current_file": "",
             "message": "Waiting for the automatic popularity scan.",
         }
+        self._availability = {}
+        self._availability_lock = threading.Lock()
         self.get_settings()
         self._refresh_active_drive_descriptor()
 
@@ -943,7 +947,7 @@ class LibraryService:
                         if item.is_symlink():
                             continue
                         resolved = item.resolve()
-                        if resolved == database or item.name in {database.name + "-wal", database.name + "-shm"}:
+                        if resolved in {database, Path(self.config.get("portable_database", str(database))).resolve()} or item.name in {database.name + "-wal", database.name + "-shm"}:
                             continue
                         size = item.stat().st_size
                     except OSError:
@@ -1278,9 +1282,22 @@ class LibraryService:
             sql += " AND approved=0"
         sql += " ORDER BY imported_at DESC, id DESC"
         rows = [track_dict(row) for row in self.db.execute(sql, args)]
+        # Never wait for removable media while serving the library list.
         for item in rows:
-            item["missing"] = not Path(item.get("stored_path") or "").is_file()
+            item["missing"] = self._availability.get(item.get("stored_path"), False)
+        if self._availability_lock.acquire(blocking=False):
+            threading.Thread(target=self._check_availability, args=([item.get("stored_path") for item in rows],), daemon=True).start()
         return rows
+
+    def _check_availability(self, paths):
+        try:
+            for path in paths:
+                try:
+                    self._availability[path] = not path or not Path(path).is_file()
+                except OSError:
+                    self._availability[path] = True
+        finally:
+            self._availability_lock.release()
 
     def get_settings(self):
         def safe_int(value, default):
@@ -1328,6 +1345,8 @@ class LibraryService:
         if result["popularity_mode"] not in {"automatic", "manual"}:
             result["popularity_mode"] = "automatic"
         configure_genre_rules(result["genre_split_rules"])
+        # Runtime configuration, not a copied database setting, owns the active mount.
+        result["active_drive_path"] = self.config.get("active_drive_path", "")
         self.config.update(result)
         return result
 
@@ -1599,6 +1618,8 @@ class LibraryService:
         if blocker:
             raise ValueError(blocker)
 
+        if active:
+            self.snapshot_portable_database()
         work = self._eject_work_dir()
         request_path = work / "request.json"
         result_path = work / "result.json"
@@ -1711,7 +1732,8 @@ class LibraryService:
                 self.save_drive_import_status()
                 self._drive_import_lock.release()
                 self.start_bpm_scan()
-                self.start_popularity_scan()
+                self.start_popularity_scan(force=False)
+                self.start_genre_scan()
                 threading.Thread(target=self.analyze_existing_cues, daemon=True).start()
         try:
             threading.Thread(target=run, daemon=True).start()
@@ -1934,7 +1956,7 @@ class LibraryService:
                 names[:] = [n for n in names if not (Path(directory)/n).is_symlink() and n.lower() not in {"system volume information", "$recycle.bin", "pulsecrate-backup", "pulsecrate-recovery"}]
                 for name in filenames:
                     p = Path(directory)/name
-                    if p.is_file() and not p.is_symlink() and p.resolve() != database and p.name not in {database.name+"-wal", database.name+"-shm"}:
+                    if p.is_file() and not p.is_symlink() and p.resolve() not in {database, Path(self.config.get("portable_database", str(database))).resolve()} and p.name not in {database.name+"-wal", database.name+"-shm"}:
                         files.append(p)
             status.update(stage="copying", total=len(files)+1)
             root.mkdir(parents=True, exist_ok=True)
@@ -1958,7 +1980,7 @@ class LibraryService:
                     temp.replace(out)
                 status["copied"] += 1
             mounted()
-            out = root / database.relative_to(source)
+            out = root / "PulseCrate" / ".pulsecrate" / "pulsecrate.db"
             if not self._path_on_drive(out, root) or out.is_symlink():
                 raise ValueError("Unsafe database destination")
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -1989,10 +2011,42 @@ class LibraryService:
             except OSError:
                 pass
 
+    def snapshot_portable_database(self):
+        """Write a verified portable snapshot without copying live WAL files."""
+        value = self.config.get("portable_database")
+        root = self.config.get("active_drive_path")
+        if not value or not root or not os.path.ismount(root):
+            return
+        destination = Path(value)
+        # Preserve the original portable database until explicit conflict handling exists.
+        destination = destination.with_name("pulsecrate-local-backup.db")
+        temporary = destination.with_name("pulsecrate-local-backup-" + uuid.uuid4().hex + ".tmp")
+        try:
+            source = sqlite3.connect(self.config["database"], timeout=30)
+            try:
+                target = sqlite3.connect(temporary)
+                try:
+                    source.backup(target)
+                    if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                        raise OSError("Portable snapshot integrity check failed")
+                finally:
+                    target.close()
+            finally:
+                source.close()
+            if not os.path.ismount(root):
+                raise OSError("Portable drive disconnected")
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def backup_loop(self):
         import time
         while True:
             time.sleep(300)
+            try:
+                self.snapshot_portable_database()
+            except Exception as exc:
+                print(f"Portable database snapshot failed: {exc}", flush=True)
             try:
                 if self.backup_config().get("drive_id") and not getattr(self, "_backup_running", False):
                     self.start_backup()
@@ -2282,6 +2336,7 @@ class LibraryService:
         track = track_dict(row) if row else None
         if track:
             track["missing"] = not Path(track.get("stored_path") or "").is_file()
+            self._availability[track.get("stored_path")] = track["missing"]
         return track
 
     def track_waveform(self, track_id):
@@ -2351,6 +2406,7 @@ class LibraryService:
             ).fetchall()
             total = len(rows)
             self._bpm_scan_status = {
+                "job_id": self._bpm_scan_status.get("job_id") or uuid.uuid4().hex,
                 "stage": "scanning" if total else "complete", "total": total,
                 "processed": 0, "detected": 0, "failed": 0,
                 "percent": 0 if total else 100, "current_file": "",
@@ -2400,9 +2456,10 @@ class LibraryService:
 
     def start_bpm_scan(self):
         """Start or safely retry the background BPM scan."""
-        if self._bpm_scan_lock.locked():
+        if self._bpm_scan_lock.locked() or self._bpm_scan_status.get("stage") == "queued":
             return self.bpm_scan_status()
         self._bpm_scan_status.update({
+            "job_id": uuid.uuid4().hex,
             "stage": "queued", "percent": 0, "current_file": "",
             "message": "Automatic BPM scan is starting.",
         })
@@ -2411,6 +2468,66 @@ class LibraryService:
 
     def bpm_scan_status(self):
         return dict(self._bpm_scan_status)
+
+    def genre_scan_status(self):
+        return dict(self._genre_scan_status)
+
+    def start_genre_scan(self, retry=False):
+        if not self._genre_scan_lock.acquire(blocking=False):
+            return self.genre_scan_status()
+        self._genre_scan_status = {"job_id": uuid.uuid4().hex, "stage": "queued", "percent": 0}
+        try:
+            threading.Thread(target=self._run_genre_scan, args=(retry,), daemon=True).start()
+        except Exception:
+            self._genre_scan_lock.release()
+            raise
+        return self.genre_scan_status()
+
+    def _run_genre_scan(self, retry):
+        import time
+        status = self._genre_scan_status
+        database = None
+        try:
+            database = connect(self.config["database"])
+            import copy
+            worker = copy.copy(self)
+            worker.db = database
+            worker.config = dict(self.config)
+            settings = worker.get_settings()
+            if settings["genre_mode"] == "off":
+                status.update(stage="idle", message="Online genre detection is disabled.")
+                return
+            rows = database.execute(
+                "SELECT id,title,artist FROM tracks WHERE genre_lookup_at IS NULL OR genre_lookup_status='pending' "
+                "OR (? AND genre_lookup_status IN ('unavailable','not_found')) ORDER BY id", (int(retry),)
+            ).fetchall()
+            total = len(rows)
+            status.update(stage="scanning", total=total, processed=0, checked=0, matched=0, conflicts=0, failed=0)
+            for index, row in enumerate(rows, 1):
+                status["current_file"] = f"{row['artist']} - {row['title']}"
+                try:
+                    updated = worker.detect_genres(row["id"])
+                    result = updated.get("genre_lookup_status")
+                    status["checked"] += 1
+                    if result == "found":
+                        status["matched"] += 1
+                    elif result == "review_required":
+                        status["conflicts"] += 1
+                    elif result == "unavailable":
+                        status["failed"] += 1
+                except Exception as exc:
+                    database.rollback()
+                    status["failed"] += 1
+                    status["message"] = str(exc)
+                status.update(processed=index, percent=round(index * 100 / total))
+                time.sleep(1)
+            status.update(stage="complete", percent=100, current_file="", message="Genre and release year scan complete.")
+        except Exception as exc:
+            status.update(stage="failed", message=str(exc))
+        finally:
+            if database is not None:
+                database.close()
+            self._genre_scan_lock.release()
 
     def analyze_existing_popularity(self, force=False):
         """Backfill online popularity for tracks that have never been checked."""
@@ -2438,11 +2555,13 @@ class LibraryService:
             ).fetchall()
             total = len(rows)
             self._popularity_scan_status = {
+                "job_id": self._popularity_scan_status.get("job_id") or uuid.uuid4().hex,
                 "stage": "scanning" if total else "complete", "total": total,
                 "processed": 0, "checked": 0, "failed": 0,
                 "percent": 0 if total else 100, "current_file": "",
                 "message": "Scanning tracks without a popularity check." if total else "Every track already has a popularity check.",
             }
+            import time
             for index, row in enumerate(rows, 1):
                 self._popularity_scan_status["current_file"] = f"{row['title']} - {row['artist']}"
                 self._popularity_scan_status["message"] = f"Checking popularity for {row['title']}"
@@ -2461,6 +2580,7 @@ class LibraryService:
                     self._popularity_scan_status["failed"] += 1
                 self._popularity_scan_status["processed"] = index
                 self._popularity_scan_status["percent"] = round(index / total * 100)
+                time.sleep(1)
             self._popularity_scan_status.update({
                 "stage": "complete", "percent": 100, "current_file": "",
                 "message": f"Popularity scan complete. {self._popularity_scan_status['checked']} of {total} tracks checked.",
@@ -2534,15 +2654,16 @@ class LibraryService:
                 database.close()
             self._genre_format_lock.release()
 
-    def start_popularity_scan(self):
+    def start_popularity_scan(self, force=True):
         """Start or safely retry the background popularity scan."""
-        if self._popularity_scan_lock.locked():
+        if self._popularity_scan_lock.locked() or self._popularity_scan_status.get("stage") == "queued":
             return self.popularity_scan_status()
         self._popularity_scan_status.update({
             "stage": "queued", "percent": 0, "current_file": "",
+            "job_id": uuid.uuid4().hex,
             "message": "Automatic popularity scan is starting.",
         })
-        threading.Thread(target=self.analyze_existing_popularity, kwargs={"force": True}, daemon=True).start()
+        threading.Thread(target=self.analyze_existing_popularity, kwargs={"force": force}, daemon=True).start()
         return self.popularity_scan_status()
 
     def popularity_scan_status(self):
