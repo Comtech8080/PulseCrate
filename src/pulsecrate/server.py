@@ -350,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response(self.app.service.start_bpm_scan(), 202)
             if parsed.path == "/api/genre-format-scan":
                 return self.json_response(self.app.service.start_genre_format_scan(), 202)
+            if parsed.path == "/api/genre-scan/control":
+                return self.json_response(self.app.service.control_genre_scan(self.read_json().get("action")), 200)
             if parsed.path == "/api/genre-scan":
                 return self.json_response(self.app.service.start_genre_scan(retry=True), 202)
             if parsed.path == "/api/popularity-scan":

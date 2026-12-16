@@ -72,6 +72,11 @@ class LibraryService:
         self.package_archive_dir = self.update_dir / "archive"
         self.package_archive_dir.mkdir(parents=True, exist_ok=True)
         self.genre_detector = genre_detector or MusicBrainzGenreDetector()
+        if genre_detector is None:
+            try:
+                self.genre_detector.set_cache_path(Path(data_dir) / "catalogue-cache.sqlite3")
+            except (OSError, sqlite3.Error):
+                pass
         self.popularity_detector = popularity_detector or PopularityDetector(chart_cache=Path(data_dir) / "chart-cache.json", settings=self.config)
         self._bpm_scan_lock = threading.Lock()
         self._bpm_scan_status = {
@@ -105,6 +110,8 @@ class LibraryService:
         self._genre_format_lock = threading.Lock()
         self._genre_format_status = {"stage":"idle","total":0,"processed":0,"fixed":0,"unchanged":0,"skipped":0,"failed":0,"percent":0,"current_file":"","errors":[]}
         self._genre_scan_lock = threading.Lock()
+        self._genre_scan_pause = threading.Event()
+        self._genre_scan_cancel = threading.Event()
         self._genre_scan_status = {"stage": "idle"}
         self._popularity_scan_lock = threading.Lock()
         self._popularity_scan_status = {
@@ -2472,11 +2479,28 @@ class LibraryService:
     def genre_scan_status(self):
         status = dict(self._genre_scan_status)
         status["provider"] = getattr(self.genre_detector, "current_provider", "")
+        status["diagnostics"] = getattr(self.genre_detector, "diagnostics", lambda: {})()
         return status
+
+    def control_genre_scan(self, action):
+        if not self._genre_scan_lock.locked():
+            return self.genre_scan_status()
+        if action == "pause":
+            self._genre_scan_pause.set()
+        elif action == "resume":
+            self._genre_scan_pause.clear()
+        elif action == "cancel":
+            self._genre_scan_cancel.set()
+            self._genre_scan_pause.clear()
+        else:
+            raise ValueError("Unknown scan action")
+        return self.genre_scan_status()
 
     def start_genre_scan(self, retry=False):
         if not self._genre_scan_lock.acquire(blocking=False):
             return self.genre_scan_status()
+        self._genre_scan_pause.clear()
+        self._genre_scan_cancel.clear()
         self._genre_scan_status = {"job_id": uuid.uuid4().hex, "stage": "queued", "percent": 0}
         try:
             threading.Thread(target=self._run_genre_scan, args=(retry,), daemon=True).start()
@@ -2500,33 +2524,71 @@ class LibraryService:
                 status.update(stage="idle", message="Online genre detection is disabled.")
                 return
             rows = database.execute(
-                "SELECT id,title,artist FROM tracks WHERE genre_lookup_at IS NULL OR genre_lookup_status='pending' "
-                "OR (? AND genre_lookup_status IN ('unavailable','not_found')) ORDER BY id", (int(retry),)
+                "SELECT id,title,artist,year FROM tracks WHERE genre_lookup_at IS NULL OR genre_lookup_status='pending' "
+                "OR (genre_lookup_status='unavailable' AND genre_lookup_at < ?) "
+                "OR (? AND genre_lookup_status IN ('unavailable','not_found')) "
+                "ORDER BY CASE WHEN genre_lookup_at IS NULL THEN 0 ELSE 1 END,id",
+                ((datetime.now(timezone.utc)-timedelta(hours=1)).isoformat(), int(retry))
             ).fetchall()
             total = len(rows)
             status.update(stage="scanning", total=total, processed=0, checked=0, matched=0, conflicts=0, failed=0)
+            from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
             started = time.monotonic()
-            for index, row in enumerate(rows, 1):
-                status["current_file"] = f"{row['artist']} - {row['title']}"
-                try:
-                    updated = worker.detect_genres(row["id"])
-                    result = updated.get("genre_lookup_status")
-                    status["checked"] += 1
-                    if result == "found":
-                        status["matched"] += 1
-                    elif result == "review_required":
-                        status["conflicts"] += 1
-                    elif result == "unavailable":
-                        status["failed"] += 1
-                except Exception as exc:
-                    database.rollback()
-                    status["failed"] += 1
-                    status["message"] = str(exc)
-                elapsed = max(0.001, time.monotonic() - started)
-                status.update(processed=index, percent=round(index * 100 / total),
-                              tracks_per_minute=round(index * 60 / elapsed, 1),
-                              eta_seconds=round((total - index) * elapsed / index))
-            status.update(stage="complete", percent=100, current_file="", eta_seconds=0, message="Genre and release year scan complete.")
+            count = 0
+            pending = iter(rows)
+            workers = max(1, min(5, int(self.config.get("genre_scan_workers", 5))))
+            status["workers"] = workers
+            def lookup(row):
+                return self.genre_detector.detect(row["artist"], row["title"], int(settings["max_genres"]), row["year"])
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="genre-scan") as pool:
+                tasks = {}
+                exhausted = False
+                while tasks or not exhausted:
+                    cancelled = self._genre_scan_cancel.is_set()
+                    paused = self._genre_scan_pause.is_set()
+                    status["stage"] = "cancelling" if cancelled else "paused" if paused else "scanning"
+                    while not cancelled and not paused and not exhausted and len(tasks) < workers:
+                        row = next(pending, None)
+                        if row is None:
+                            exhausted = True
+                            break
+                        tasks[pool.submit(lookup, row)] = row
+                    if not tasks:
+                        if cancelled or exhausted:
+                            break
+                        time.sleep(.2)
+                        continue
+                    status["current_file"] = " | ".join(f"{row['artist']} - {row['title']}" for row in tasks.values())
+                    done, _ = wait(tasks, timeout=.25, return_when=FIRST_COMPLETED)
+                    for task in done:
+                        row = tasks.pop(task)
+                        try:
+                            result = task.result()
+                            current = database.execute("SELECT artist,title,year FROM tracks WHERE id=?", (row["id"],)).fetchone()
+                            if current and tuple(current) == (row["artist"],row["title"],row["year"]):
+                                worker.save_genre_result(row["id"], result)
+                            state = result.get("status")
+                            status["checked"] += 1
+                            if state == "found":
+                                status["matched"] += 1
+                            elif state == "review_required":
+                                status["conflicts"] += 1
+                            elif state == "unavailable":
+                                status["failed"] += 1
+                        except Exception as exc:
+                            database.rollback()
+                            status["failed"] += 1
+                            status["message"] = str(exc)
+                        count += 1
+                        elapsed = max(.001, time.monotonic()-started)
+                        status.update(processed=count, percent=round(count*100/max(1,total)),
+                                      tracks_per_minute=round(count*60/elapsed,1),
+                                      eta_seconds=round((total-count)*elapsed/count))
+            cancelled = self._genre_scan_cancel.is_set()
+            status.update(stage="cancelled" if cancelled else "complete", current_file="", eta_seconds=0,
+                          message="Scan cancelled; completed results saved." if cancelled else "Genre and release year scan complete.")
+            if not cancelled:
+                status["percent"] = 100
         except Exception as exc:
             status.update(stage="failed", message=str(exc))
         finally:
@@ -2939,6 +3001,10 @@ class LibraryService:
         result = self.genre_detector.detect(
             track["artist"], track["title"], int(self.get_settings()["max_genres"]), track.get("year")
         )
+        self.save_genre_result(track_id, result)
+        return self.get_track(track_id)
+
+    def save_genre_result(self, track_id, result):
         self.db.execute(
             "UPDATE tracks SET suggested_genres_json=?, genre_lookup_source=?, genre_lookup_status=?, "
             "genre_lookup_message=?, genre_lookup_at=?, suggested_year=?, year_confidence=?, "
@@ -2954,7 +3020,6 @@ class LibraryService:
         )
         self.db.commit()
         self.audit("genre.lookup", track_id, result)
-        return self.get_track(track_id)
 
     def update_track(self, track_id, values):
         track = self.get_track(track_id)
