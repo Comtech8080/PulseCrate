@@ -1,4 +1,7 @@
 import json
+import threading
+import time
+from collections import OrderedDict
 import re
 import unicodedata
 from difflib import SequenceMatcher
@@ -93,17 +96,50 @@ def is_musical_genre(value):
 class MusicBrainzGenreDetector:
     source = "MusicBrainz + Apple Music catalogue"
 
-    def __init__(self, timeout=12, opener=urlopen):
+    def __init__(self, timeout=5, opener=urlopen):
         self.timeout = timeout
         self.opener = opener
+        self._provider_locks = {name: threading.Lock() for name in ('MusicBrainz', 'Apple')}
+        self._next_request = {}
+        self._cooldown = {}
+        self._failures = {}
+        self._cache = OrderedDict()
+        self.current_provider = ''
 
     def _request(self, url):
         request = Request(url, headers={
             "Accept": "application/json",
             "User-Agent": "PulseCrate/0.7.0 (self-hosted media manager)",
         })
-        with self.opener(request, timeout=self.timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
+        provider = "MusicBrainz" if "musicbrainz.org/" in url else "Apple"
+        with self._provider_locks[provider]:
+            now = time.monotonic()
+            cached = self._cache.get(url)
+            if cached and now - cached[0] < 86400:
+                self._cache.move_to_end(url)
+                return cached[1]
+            if now < self._cooldown.get(provider, 0):
+                raise TimeoutError(provider + " temporarily cooling down")
+            if self.opener is urlopen:
+                time.sleep(max(0, self._next_request.get(provider, 0) - now))
+            self.current_provider = provider
+            try:
+                with self.opener(request, timeout=self.timeout) as response:
+                    data = json.loads(response.read().decode("utf-8"))
+                self._failures[provider] = 0
+                self._cache[url] = (time.monotonic(), data)
+                while len(self._cache) > 4096:
+                    self._cache.popitem(last=False)
+                return data
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError):
+                failures = self._failures.get(provider, 0) + 1
+                self._failures[provider] = failures
+                if failures >= 2:
+                    self._cooldown[provider] = time.monotonic() + 60
+                raise
+            finally:
+                self._next_request[provider] = time.monotonic() + (1.05 if provider == "MusicBrainz" else 3.1)
+                self.current_provider = ""
 
     def _get(self, path, params):
         return self._request(
@@ -187,6 +223,7 @@ class MusicBrainzGenreDetector:
             provider_errors.append(f"MusicBrainz {type(exc).__name__}")
 
         apple_artist_genres = {}
+        artist_lookups = 0
         try:
             itunes = self._get_itunes(artist, title)
             for item in itunes.get("results") or []:
@@ -196,7 +233,8 @@ class MusicBrainzGenreDetector:
                 if not score:
                     continue
                 artist_id = item.get("artistId")
-                if artist_id not in apple_artist_genres:
+                if artist_id not in apple_artist_genres and artist_lookups < 1 and score >= 80:
+                    artist_lookups += 1
                     try:
                         artist_data = self._get_itunes_artist(artist_id)
                         artist_row = next(
