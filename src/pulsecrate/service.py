@@ -1316,6 +1316,7 @@ class LibraryService:
         result = {
             "http_port": safe_int(self.config.get("port", 80), 80),
             "genre_mode": self.config.get("genre_mode", "apply_after_approval"),
+            "genre_stop_on_genre": True, "genre_musicbrainz": True, "genre_deezer": True, "genre_lastfm": True, "genre_apple": True,
             "genre_confidence": safe_int(self.config.get("genre_confidence", 80), 80),
             "secondary_genre_confidence": safe_int(self.config.get("secondary_genre_confidence", 70), 70),
             "max_genres": safe_int(self.config.get("max_genres", 5), 5),
@@ -1355,6 +1356,8 @@ class LibraryService:
         # Runtime configuration, not a copied database setting, owns the active mount.
         result["active_drive_path"] = self.config.get("active_drive_path", "")
         self.config.update(result)
+        if isinstance(self.genre_detector, MusicBrainzGenreDetector):
+            self.genre_detector.settings = dict(result)
         return result
 
     def update_settings(self, values):
@@ -1364,6 +1367,7 @@ class LibraryService:
             "http_port",
             "genre_mode", "genre_confidence", "secondary_genre_confidence",
             "max_genres", "existing_genres", "genre_split_rules",
+            "genre_stop_on_genre", "genre_musicbrainz", "genre_deezer", "genre_lastfm", "genre_apple",
             "popularity_mode", "popularity_threshold", "popularity_region",
             "lastfm_api_key", "popularity_deezer", "popularity_lastfm", "popularity_charts", "popularity_identity",
             "active_drive_path",
@@ -1400,7 +1404,7 @@ class LibraryService:
                 value = max(0, min(100, int(value)))
             if key == "max_genres":
                 value = max(1, min(20, int(value)))
-            if key in {"show_update_banner", "line_dancing_auto_tag", "slow_jam_auto_tag"}:
+            if key in {"show_update_banner", "line_dancing_auto_tag", "slow_jam_auto_tag", "genre_stop_on_genre", "genre_musicbrainz", "genre_deezer", "genre_lastfm", "genre_apple"}:
                 value = bool(value)
             if key == "http_port":
                 value = int(value)
