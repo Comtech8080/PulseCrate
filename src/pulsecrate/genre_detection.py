@@ -1,7 +1,6 @@
 import json
 import threading
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
 import time
 from collections import OrderedDict
 import re
@@ -110,7 +109,6 @@ class MusicBrainzGenreDetector:
         self._diagnostics = {}
         self._cache_lock = threading.Lock()
         self._cache_path = None
-        self._provider_pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix='catalogue')
 
     @property
     def current_provider(self):
@@ -237,7 +235,6 @@ class MusicBrainzGenreDetector:
 
         provider_errors, candidates = [], []
         query = f'recording:"{title.replace(chr(34), "")}" AND artist:"{artist.replace(chr(34), "")}"'
-        apple_future = self._provider_pool.submit(self._get_itunes, artist, title)
         try:
             data = self._get("recording/", {"query": query, "limit": 10})
             for recording in data.get("recordings") or []:
@@ -263,40 +260,48 @@ class MusicBrainzGenreDetector:
         except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
             provider_errors.append(f"MusicBrainz {type(exc).__name__}")
 
-        apple_artist_genres = {}
-        artist_lookups = 0
-        try:
-            itunes = apple_future.result()
-            for item in itunes.get("results") or []:
-                score = self._candidate_score(
-                    artist, title, collaborators, item.get("artistName"), item.get("trackName")
-                )
-                if not score:
-                    continue
-                artist_id = item.get("artistId")
-                if artist_id not in apple_artist_genres and artist_lookups < 1 and score >= 80:
-                    artist_lookups += 1
-                    try:
-                        artist_data = self._get_itunes_artist(artist_id)
-                        artist_row = next(
-                            (row for row in artist_data.get("results") or [] if row.get("wrapperType") == "artist"),
-                            {},
-                        )
-                        apple_artist_genres[artist_id] = self._split_genre(
-                            artist_row.get("primaryGenreName")
-                        )
-                    except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
-                        apple_artist_genres[artist_id] = []
-                candidates.append({
-                    "provider": "Apple catalogue", "score": score,
-                    "artist": item.get("artistName"), "title": item.get("trackName"),
-                    "album": item.get("collectionName") or "",
-                    "year": _year(item.get("releaseDate")),
-                    "genres": self._split_genre(item.get("primaryGenreName")),
-                    "artist_genres": apple_artist_genres.get(artist_id, []),
-                })
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
-            provider_errors.append(f"Apple catalogue {type(exc).__name__}")
+        # Only consult Apple when the strongest MusicBrainz matches lack
+        # a genre or release year. Keep the same confidence threshold.
+        primary = [item for item in candidates if item["score"] >= 80]
+        best_primary = max((item["score"] for item in primary), default=0)
+        close_primary = [item for item in primary if item["score"] >= best_primary - 5]
+        sufficient = (any(item.get("genres") for item in close_primary)
+                      and any(item.get("year") for item in close_primary))
+        if not sufficient:
+            apple_artist_genres = {}
+            artist_lookups = 0
+            try:
+                itunes = self._get_itunes(artist, title)
+                for item in itunes.get("results") or []:
+                    score = self._candidate_score(
+                        artist, title, collaborators, item.get("artistName"), item.get("trackName")
+                    )
+                    if not score:
+                        continue
+                    artist_id = item.get("artistId")
+                    if artist_id and artist_id not in apple_artist_genres and artist_lookups < 1 and score >= 80 and not self._split_genre(item.get('primaryGenreName')):
+                        artist_lookups += 1
+                        try:
+                            artist_data = self._get_itunes_artist(artist_id)
+                            artist_row = next(
+                                (row for row in artist_data.get("results") or [] if row.get("wrapperType") == "artist"),
+                                {},
+                            )
+                            apple_artist_genres[artist_id] = self._split_genre(
+                                artist_row.get("primaryGenreName")
+                            )
+                        except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+                            apple_artist_genres[artist_id] = []
+                    candidates.append({
+                        "provider": "Apple catalogue", "score": score,
+                        "artist": item.get("artistName"), "title": item.get("trackName"),
+                        "album": item.get("collectionName") or "",
+                        "year": _year(item.get("releaseDate")),
+                        "genres": self._split_genre(item.get("primaryGenreName")),
+                        "artist_genres": apple_artist_genres.get(artist_id, []),
+                    })
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+                provider_errors.append(f"Apple catalogue {type(exc).__name__}")
 
         candidates.sort(key=lambda item: item["score"], reverse=True)
         reliable = [item for item in candidates if item["score"] >= 80]
