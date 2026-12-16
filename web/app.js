@@ -199,16 +199,17 @@ async function refreshOnlineScans(){
     if(job.polling)continue;
     job.polling=true;
     try{
-      const s=await api("/api/"+type+"-scan"),terminal=["complete","failed"].includes(s.stage),active=["queued","scanning"].includes(s.stage);
+      const s=await api("/api/"+type+"-scan"),terminal=["complete","failed","cancelled"].includes(s.stage),active=["queued","scanning","paused","cancelling"].includes(s.stage);
       const oldStage=job.stage;
       job.stage=s.stage;job.id=s.job_id||"";
       panel.hidden=s.stage==="idle"||state.view==="charts"||state.view==="spotify"||(terminal&&job.id&&readDismissedJob("pulsecrate-dismissed-"+type+"-scan")===job.id);
       panel.classList.toggle("complete",s.stage==="complete");panel.classList.toggle("failed",s.stage==="failed");
       $(prefix+"retry").hidden=!terminal;$(prefix+"dismiss").hidden=!terminal;
+      if(type==="genre"){ $(prefix+"pause").hidden=!["queued","scanning"].includes(s.stage);$(prefix+"resume").hidden=s.stage!=="paused";$(prefix+"cancel").hidden=!active||s.stage==="cancelling"; }
       $(prefix+"count").textContent=(s.processed||0)+" / "+(s.total||0)+" checked · "+(type==="genre"?(s.matched||0)+" matched · "+(s.conflicts||0)+" conflicts":(s.checked||0)+" completed")+" · "+(s.failed||0)+" failed";
       $(prefix+"file").textContent=s.current_file||s.stage;
       $(prefix+"percent").textContent=(s.percent||0)+"%";$(prefix+"progress").style.width=(s.percent||0)+"%";
-      $(prefix+"message").textContent=[s.message||"Online metadata lookup running.",s.provider?"Provider: "+s.provider:"",s.tracks_per_minute!=null?s.tracks_per_minute+" songs/min":"",active&&s.eta_seconds!=null?"ETA "+Math.ceil(s.eta_seconds/60)+" min":""].filter(Boolean).join(" · ");
+      $(prefix+"message").textContent=[s.message||"Online metadata lookup running.",s.provider?"Provider: "+s.provider:"",s.workers?s.workers+" workers":"",...Object.entries(s.diagnostics||{}).map(([name,d])=>name+": "+d.seconds+"s ("+d.failures+" consecutive failures)"),s.tracks_per_minute!=null?s.tracks_per_minute+" songs/min":"",active&&s.eta_seconds!=null?"ETA "+Math.ceil(s.eta_seconds/60)+" min":""].filter(Boolean).join(" · ");
       if(["queued","scanning"].includes(oldStage)&&terminal){job.refresh=true;}
       if(job.refresh&&terminal){job.refresh=false;api("/api/tracks").then(tracks=>{if(!state.selected){state.tracks=tracks;render()}else{const selected=state.selected;state.tracks=tracks.map(t=>t.id===selected.id?selected:t);render()}}).catch(()=>{});}
     }catch{}finally{job.polling=false}
@@ -219,6 +220,7 @@ for(const type of Object.keys(onlineScanJobs)){
   $(prefix+"dismiss").onclick=()=>{storeDismissedJob("pulsecrate-dismissed-"+type+"-scan",onlineScanJobs[type].id||"");$(prefix+"panel").hidden=true};
   $(prefix+"retry").onclick=async()=>{try{await api("/api/"+type+"-scan",{method:"POST"});await refreshOnlineScans()}catch(e){toast(e.message)}};
 }
+for(const action of ["pause","resume","cancel"]){$("genre-auto-"+action).onclick=async()=>{try{await api("/api/genre-scan/control",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});await refreshOnlineScans()}catch(e){toast(e.message)}};}
 setInterval(refreshOnlineScans,3000);
 refreshOnlineScans();
 const appearanceDefaults={"theme":"neon","primary":"#7c51ff","accent":"#16d5a6","density":"standard","font":14,"radius":9,"glow":35,"animations":true},appearancePalettes={"neon":["#0a0b10","#12141c","#7c51ff","#16d5a6"],"midnight":["#09101d","#142238","#428bff","#24d1cb"],"red":["#100b0e","#211418","#e94b59","#24d39a"],"emerald":["#09120f","#13221c","#22a876","#65e4ae"],"sunset":["#15100e","#251b18","#ec8647","#eec15c"],"amoled":["#000000","#0d0d12","#9d5cff","#16d5a6"],"light":["#f1f3f8","#ffffff","#6840ce","#087c59"]};
