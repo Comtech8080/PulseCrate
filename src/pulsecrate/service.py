@@ -2403,6 +2403,7 @@ class LibraryService:
             ).fetchall()
             total = len(rows)
             self._bpm_scan_status = {
+                "job_id": self._bpm_scan_status.get("job_id") or uuid.uuid4().hex,
                 "stage": "scanning" if total else "complete", "total": total,
                 "processed": 0, "detected": 0, "failed": 0,
                 "percent": 0 if total else 100, "current_file": "",
@@ -2452,9 +2453,10 @@ class LibraryService:
 
     def start_bpm_scan(self):
         """Start or safely retry the background BPM scan."""
-        if self._bpm_scan_lock.locked():
+        if self._bpm_scan_lock.locked() or self._bpm_scan_status.get("stage") == "queued":
             return self.bpm_scan_status()
         self._bpm_scan_status.update({
+            "job_id": uuid.uuid4().hex,
             "stage": "queued", "percent": 0, "current_file": "",
             "message": "Automatic BPM scan is starting.",
         })
