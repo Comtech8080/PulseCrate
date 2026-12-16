@@ -110,13 +110,19 @@ class MusicBrainzGenreDetector:
         self._cache_lock = threading.Lock()
         self._cache_path = None
         self.settings = {}
+        self._stats_lock = threading.Lock()
+        self._match_stats = {}
 
     @property
     def current_provider(self):
         return ', '.join(sorted(self._active.copy()))
 
     def diagnostics(self):
-        return self._diagnostics.copy()
+        result = {k: dict(v) for k,v in self._diagnostics.copy().items()}
+        with self._stats_lock:
+            for name, s in self._match_stats.items():
+                result.setdefault(name, {}).update(attempts=s["attempts"], matches=s["matches"], average_seconds=round(s["seconds"]/max(1,s["attempts"]),2))
+        return result
 
     def set_cache_path(self, path):
         self._cache_path = str(path)
@@ -235,32 +241,6 @@ class MusicBrainzGenreDetector:
             }
 
         provider_errors, candidates = [], []
-        query = f'recording:"{title.replace(chr(34), "")}" AND artist:"{artist.replace(chr(34), "")}"'
-        try:
-            data = self._get("recording/", {"query": query, "limit": 10}) if self.settings.get("genre_musicbrainz", True) else {}
-            for recording in data.get("recordings") or []:
-                credit = " ".join(
-                    item.get("name", "") for item in recording.get("artist-credit") or []
-                    if isinstance(item, dict)
-                )
-                score = self._candidate_score(
-                    artist, title, collaborators, credit, recording.get("title")
-                )
-                if not score:
-                    continue
-                candidates.append({
-                    "provider": "MusicBrainz", "score": score,
-                    "artist": credit, "title": recording.get("title"),
-                    "album": "", "year": _year(recording.get("first-release-date")),
-                    "genres": canonical_genres([
-                        normalize_label(tag.get("name")).title()
-                        for tag in recording.get("tags") or []
-                        if is_musical_genre(tag.get("name"))
-                    ]),
-                })
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
-            provider_errors.append(f"MusicBrainz {type(exc).__name__}")
-
         def sufficient():
             primary = [item for item in candidates if item["score"] >= 80]
             best = max((item["score"] for item in primary), default=0)
@@ -269,8 +249,34 @@ class MusicBrainzGenreDetector:
             return genre and (self.settings.get("genre_stop_on_genre", True)
                               or any(item.get("year") for item in close))
 
-        # Additional structured catalogue fallbacks, in fixed priority order.
-        if not sufficient() and self.settings.get("genre_deezer", True):
+        def musicbrainz():
+            query = f'recording:"{title.replace(chr(34), "")}" AND artist:"{artist.replace(chr(34), "")}"'
+            try:
+                data = self._get("recording/", {"query": query, "limit": 10})
+                for recording in data.get("recordings") or []:
+                    credit = " ".join(
+                        item.get("name", "") for item in recording.get("artist-credit") or []
+                        if isinstance(item, dict)
+                    )
+                    score = self._candidate_score(
+                        artist, title, collaborators, credit, recording.get("title")
+                    )
+                    if not score:
+                        continue
+                    candidates.append({
+                        "provider": "MusicBrainz", "score": score,
+                        "artist": credit, "title": recording.get("title"),
+                        "album": "", "year": _year(recording.get("first-release-date")),
+                        "genres": canonical_genres([
+                            normalize_label(tag.get("name")).title()
+                            for tag in recording.get("tags") or []
+                            if is_musical_genre(tag.get("name"))
+                        ]),
+                    })
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+                provider_errors.append(f"MusicBrainz {type(exc).__name__}")
+
+        def deezer():
             try:
                 data = self._request("https://api.deezer.com/search?" + urlencode({"q": f'artist:"{artist}" track:"{title}"', "limit": 10}))
                 for item in data.get("data", []):
@@ -284,6 +290,29 @@ class MusicBrainzGenreDetector:
                     break
             except (HTTPError, URLError, TimeoutError, OSError, ValueError, TypeError, KeyError) as exc:
                 provider_errors.append(f"Deezer {type(exc).__name__}")
+        # Deezer first by default; adapt only after a useful sample.
+        order = ["Deezer", "MusicBrainz"]
+        if self.settings.get("genre_adaptive_priority", True):
+            with self._stats_lock:
+                stats = {k: dict(v) for k, v in self._match_stats.items()}
+            if all(stats.get(k, {}).get("attempts", 0) >= 20 for k in order):
+                def utility(k):
+                    s = stats[k]
+                    return (s["matches"] / s["attempts"]) / max(.1, s["seconds"] / s["attempts"])
+                order.sort(key=utility, reverse=True)
+        for name in order:
+            if sufficient():
+                break
+            if not self.settings.get("genre_" + name.lower(), True):
+                continue
+            started = time.monotonic()
+            (deezer if name == "Deezer" else musicbrainz)()
+            matched = any(item["provider"] == name and item["score"] >= 80 and item.get("genres") for item in candidates)
+            with self._stats_lock:
+                stat = self._match_stats.setdefault(name, {"attempts": 0, "matches": 0, "seconds": 0.0})
+                stat["attempts"] += 1
+                stat["matches"] += int(matched)
+                stat["seconds"] += time.monotonic() - started
         if not sufficient() and self.settings.get("genre_lastfm", True) and self.settings.get("lastfm_api_key"):
             try:
                 params = {"method":"track.getInfo","artist":artist,"track":title,"api_key":self.settings["lastfm_api_key"],"format":"json"}
