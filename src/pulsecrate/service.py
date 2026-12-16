@@ -110,6 +110,8 @@ class LibraryService:
             "percent": 0, "current_file": "",
             "message": "Waiting for the automatic popularity scan.",
         }
+        self._availability = {}
+        self._availability_lock = threading.Lock()
         self.get_settings()
         self._refresh_active_drive_descriptor()
 
@@ -943,7 +945,7 @@ class LibraryService:
                         if item.is_symlink():
                             continue
                         resolved = item.resolve()
-                        if resolved == database or item.name in {database.name + "-wal", database.name + "-shm"}:
+                        if resolved in {database, Path(self.config.get("portable_database", str(database))).resolve()} or item.name in {database.name + "-wal", database.name + "-shm"}:
                             continue
                         size = item.stat().st_size
                     except OSError:
@@ -1278,9 +1280,22 @@ class LibraryService:
             sql += " AND approved=0"
         sql += " ORDER BY imported_at DESC, id DESC"
         rows = [track_dict(row) for row in self.db.execute(sql, args)]
+        # Never wait for removable media while serving the library list.
         for item in rows:
-            item["missing"] = not Path(item.get("stored_path") or "").is_file()
+            item["missing"] = self._availability.get(item.get("stored_path"), False)
+        if self._availability_lock.acquire(blocking=False):
+            threading.Thread(target=self._check_availability, args=([item.get("stored_path") for item in rows],), daemon=True).start()
         return rows
+
+    def _check_availability(self, paths):
+        try:
+            for path in paths:
+                try:
+                    self._availability[path] = not path or not Path(path).is_file()
+                except OSError:
+                    self._availability[path] = True
+        finally:
+            self._availability_lock.release()
 
     def get_settings(self):
         def safe_int(value, default):
@@ -1328,6 +1343,8 @@ class LibraryService:
         if result["popularity_mode"] not in {"automatic", "manual"}:
             result["popularity_mode"] = "automatic"
         configure_genre_rules(result["genre_split_rules"])
+        # Runtime configuration, not a copied database setting, owns the active mount.
+        result["active_drive_path"] = self.config.get("active_drive_path", "")
         self.config.update(result)
         return result
 
@@ -1934,7 +1951,7 @@ class LibraryService:
                 names[:] = [n for n in names if not (Path(directory)/n).is_symlink() and n.lower() not in {"system volume information", "$recycle.bin", "pulsecrate-backup", "pulsecrate-recovery"}]
                 for name in filenames:
                     p = Path(directory)/name
-                    if p.is_file() and not p.is_symlink() and p.resolve() != database and p.name not in {database.name+"-wal", database.name+"-shm"}:
+                    if p.is_file() and not p.is_symlink() and p.resolve() not in {database, Path(self.config.get("portable_database", str(database))).resolve()} and p.name not in {database.name+"-wal", database.name+"-shm"}:
                         files.append(p)
             status.update(stage="copying", total=len(files)+1)
             root.mkdir(parents=True, exist_ok=True)
@@ -1958,7 +1975,7 @@ class LibraryService:
                     temp.replace(out)
                 status["copied"] += 1
             mounted()
-            out = root / database.relative_to(source)
+            out = root / "PulseCrate" / ".pulsecrate" / "pulsecrate.db"
             if not self._path_on_drive(out, root) or out.is_symlink():
                 raise ValueError("Unsafe database destination")
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -2282,6 +2299,7 @@ class LibraryService:
         track = track_dict(row) if row else None
         if track:
             track["missing"] = not Path(track.get("stored_path") or "").is_file()
+            self._availability[track.get("stored_path")] = track["missing"]
         return track
 
     def track_waveform(self, track_id):
