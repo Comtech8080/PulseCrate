@@ -208,7 +208,7 @@ async function refreshOnlineScans(){
       $(prefix+"count").textContent=(s.processed||0)+" / "+(s.total||0)+" checked · "+(type==="genre"?(s.matched||0)+" matched · "+(s.conflicts||0)+" conflicts":(s.checked||0)+" completed")+" · "+(s.failed||0)+" failed";
       $(prefix+"file").textContent=s.current_file||s.stage;
       $(prefix+"percent").textContent=(s.percent||0)+"%";$(prefix+"progress").style.width=(s.percent||0)+"%";
-      $(prefix+"message").textContent=s.message||"Online metadata lookup running.";
+      $(prefix+"message").textContent=[s.message||"Online metadata lookup running.",s.provider?"Provider: "+s.provider:"",s.tracks_per_minute!=null?s.tracks_per_minute+" songs/min":"",active&&s.eta_seconds!=null?"ETA "+Math.ceil(s.eta_seconds/60)+" min":""].filter(Boolean).join(" · ");
       if(["queued","scanning"].includes(oldStage)&&terminal){job.refresh=true;}
       if(job.refresh&&terminal){job.refresh=false;api("/api/tracks").then(tracks=>{if(!state.selected){state.tracks=tracks;render()}else{const selected=state.selected;state.tracks=tracks.map(t=>t.id===selected.id?selected:t);render()}}).catch(()=>{});}
     }catch{}finally{job.polling=false}
