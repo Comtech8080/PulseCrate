@@ -16,7 +16,7 @@ from .db import connect, track_dict
 from .video_processing import validate_processing, process_video
 from .metadata import DEFAULT_GENRE_RULES, configure_genre_rules, parse_genre_rules
 from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre, canonical_genres, ffprobe
-from .virtualdj import read_cues, write_cues
+from .virtualdj import CueIndex, read_cues, write_cues
 from .genre_detection import MusicBrainzGenreDetector, is_musical_genre
 from .popularity import PopularityDetector
 import html
@@ -2746,32 +2746,46 @@ class LibraryService:
         return dict(self._popularity_scan_status)
 
     def analyze_existing_cues(self):
-        """Backfill cue suggestions and discover VirtualDJ hot cues."""
+        """Backfill cue suggestions without repeatedly parsing VirtualDJ XML."""
         database_path = self.config.get("database") or self.db.execute("PRAGMA database_list").fetchone()[2]
         database = connect(database_path)
+        index = CueIndex()
         try:
             rows = database.execute(
-                "SELECT id, stored_path, duration, bpm, analyzed_cues_json, existing_cues_json "
-                "FROM tracks ORDER BY id"
+                "SELECT id, stored_path, duration, bpm, analyzed_cues_json, existing_cues_json, "
+                "cues_json, cue_source, updated_at FROM tracks ORDER BY id"
             ).fetchall()
             for row in rows:
                 path = Path(row["stored_path"])
                 if not path.is_file():
                     continue
-                analyzed = json.loads(row["analyzed_cues_json"] or "[]")
-                existing = read_cues(path)
+                old_analyzed = json.loads(row["analyzed_cues_json"] or "[]")
+                old_existing = json.loads(row["existing_cues_json"] or "[]")
+                old_selected = json.loads(row["cues_json"] or "[]")
+                existing = index.read(path)
+                if existing is None:
+                    existing = old_existing
+                analyzed = old_analyzed
                 if not analyzed:
                     analyzed = detect_cues(path, row["duration"], row["bpm"])
-                current_existing = json.loads(row["existing_cues_json"] or "[]")
-                if analyzed != json.loads(row["analyzed_cues_json"] or "[]") or existing != current_existing:
+                if analyzed == old_analyzed and existing == old_existing:
+                    continue
+                source = row["cue_source"]
+                selected = old_selected
+                # Never replace an existing custom selection during background analysis.
+                if not selected:
                     source = "existing" if existing else "analyzed"
                     selected = existing or analyzed
-                    database.execute(
-                        "UPDATE tracks SET existing_cues_json=?, analyzed_cues_json=?, cues_json=?, "
-                        "cue_source=?, updated_at=? WHERE id=?",
-                        (json.dumps(existing), json.dumps(analyzed), json.dumps(selected), source, now(), row["id"]),
-                    )
-                    database.commit()
+                elif source == "existing" and selected == old_existing and existing:
+                    selected = existing
+                database.execute(
+                    "UPDATE tracks SET existing_cues_json=?, analyzed_cues_json=?, cues_json=?, "
+                    "cue_source=?, updated_at=? WHERE id=? AND updated_at IS ? AND cues_json IS ?",
+                    (json.dumps(existing), json.dumps(analyzed), json.dumps(selected), source, now(),
+                     row["id"], row["updated_at"], row["cues_json"]),
+                )
+                database.commit()
+                time.sleep(0.005)
         finally:
             database.close()
 

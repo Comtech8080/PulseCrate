@@ -19,27 +19,52 @@ def _song_matches(song, media_path):
     return recorded == actual or recorded.endswith("/" + Path(actual).name.casefold())
 
 
+class CueIndex:
+    """Per-scan index, refreshed when VirtualDJ changes its database."""
+    def __init__(self):
+        self.databases = {}
+        self.directories = {}
+
+    def read(self, media_path):
+        path = Path(media_path)
+        parent = path.parent
+        if parent not in self.directories:
+            self.directories[parent] = _database_path(path)
+        database = self.directories[parent]
+        if not database:
+            return []
+        try:
+            stat = database.stat()
+            signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            entry = self.databases.get(database)
+            if entry is None or entry[0] != signature:
+                exact, basename = {}, {}
+                for song in ET.parse(database).getroot().iter("Song"):
+                    recorded = str(song.get("FilePath") or "").replace("\\", "/").casefold()
+                    if not recorded:
+                        continue
+                    cues = []
+                    for poi in song.findall("Poi"):
+                        if poi.get("Num") is None or poi.get("Type") in {"automix", "beatgrid"}:
+                            continue
+                        try:
+                            cues.append({"name": poi.get("Name") or "Cue", "position": float(poi.get("Pos")),
+                                         "number": int(poi.get("Num"))})
+                        except (TypeError, ValueError):
+                            continue
+                    exact.setdefault(recorded, cues)
+                    if "/" in recorded:
+                        basename.setdefault(recorded.rsplit("/", 1)[-1], cues)
+                entry = (signature, exact, basename)
+                self.databases[database] = entry
+            actual = str(path).replace("\\", "/").casefold()
+            return entry[1].get(actual, entry[2].get(actual.rsplit("/", 1)[-1], []))
+        except (OSError, ET.ParseError):
+            return None
+
+
 def read_cues(media_path):
-    database = _database_path(media_path)
-    if not database or not database.exists():
-        return []
-    try:
-        root = ET.parse(database).getroot()
-    except (OSError, ET.ParseError):
-        return []
-    for song in root.findall(".//Song"):
-        if _song_matches(song, media_path):
-            cues = []
-            for poi in song.findall("Poi"):
-                if poi.get("Num") is None or poi.get("Type") in {"automix", "beatgrid"}:
-                    continue
-                try:
-                    cues.append({"name": poi.get("Name") or "Cue", "position": float(poi.get("Pos")),
-                                 "number": int(poi.get("Num"))})
-                except (TypeError, ValueError):
-                    continue
-            return cues
-    return []
+    return CueIndex().read(media_path) or []
 
 
 def write_cues(media_path, cues):
