@@ -1,4 +1,6 @@
 import argparse
+import gzip
+import traceback
 import io
 import json
 import os
@@ -60,13 +62,23 @@ class Handler(BaseHTTPRequestHandler):
         print(f"{self.address_string()} {fmt % args}", flush=True)
 
     def json_response(self, value, status=200):
-        body = json.dumps(value, ensure_ascii=False).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+        encodings = self.headers.get("Accept-Encoding", "").lower().split(",")
+        compressed = len(body) >= 4096 and any(part.strip().split(";")[0] == "gzip" and not re.search(r"q\s*=\s*0(?:\.0*)?\s*$", part) for part in encodings)
+        if compressed:
+            body = gzip.compress(body, compresslevel=3)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Accept-Encoding")
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     def read_json(self):
         length = int(self.headers.get("Content-Length", "0"))
@@ -302,6 +314,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.serve_download(package, package.name, "application/vnd.debian.binary-package")
             except ValueError as exc:
                 return self.json_response({"error": str(exc)}, 404)
+        match = re.fullmatch(r"/api/tracks/(\d+)", parsed.path)
+        if match:
+            with self.app.lock:
+                track = self.app.service.get_track(int(match.group(1)))
+            return self.json_response(track if track else {"error": "Track not found"}, 200 if track else 404)
         match = re.fullmatch(r"/api/tracks/(\d+)/media", parsed.path)
         if match:
             return self.serve_media(int(match.group(1)))
@@ -524,7 +541,8 @@ class Handler(BaseHTTPRequestHandler):
         except PermissionError as exc:
             self.json_response({"error": str(exc)}, 403)
         except Exception as exc:
-            print(f"request failed: {exc}", file=sys.stderr, flush=True)
+            print(f"request failed: {self.command} {parsed.path}: {exc}", file=sys.stderr, flush=True)
+            traceback.print_exc()
             self.json_response({"error": "Internal server error"}, 500)
 
     def ensure_port_available(self, port):
@@ -661,7 +679,10 @@ class Handler(BaseHTTPRequestHandler):
                 block = source.read(min(1024 * 1024, remaining))
                 if not block:
                     break
-                self.wfile.write(block)
+                try:
+                    self.wfile.write(block)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
                 remaining -= len(block)
 
     def serve_preview_audio(self, url):

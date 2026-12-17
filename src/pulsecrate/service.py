@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -121,6 +122,7 @@ class LibraryService:
         }
         self._availability = {}
         self._availability_lock = threading.Lock()
+        self._availability_last_check = 0.0
         self.get_settings()
         self._refresh_active_drive_descriptor()
 
@@ -1292,7 +1294,8 @@ class LibraryService:
         # Never wait for removable media while serving the library list.
         for item in rows:
             item["missing"] = self._availability.get(item.get("stored_path"), False)
-        if self._availability_lock.acquire(blocking=False):
+        if time.monotonic() - self._availability_last_check >= 60 and self._availability_lock.acquire(blocking=False):
+            self._availability_last_check = time.monotonic()
             threading.Thread(target=self._check_availability, args=([item.get("stored_path") for item in rows],), daemon=True).start()
         return rows
 
@@ -2760,7 +2763,7 @@ class LibraryService:
                 if not analyzed:
                     analyzed = detect_cues(path, row["duration"], row["bpm"])
                 current_existing = json.loads(row["existing_cues_json"] or "[]")
-                if analyzed or existing != current_existing:
+                if analyzed != json.loads(row["analyzed_cues_json"] or "[]") or existing != current_existing:
                     source = "existing" if existing else "analyzed"
                     selected = existing or analyzed
                     database.execute(
