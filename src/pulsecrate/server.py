@@ -146,12 +146,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_response({"error": str(exc)}, 404)
         if parsed.path == "/api/health":
             return self.json_response({"status": "ok", "version": __version__})
-        if parsed.path == "/api/tracks":
+        if parsed.path in {"/api/tracks", "/api/tracks/summary"}:
             query = parse_qs(parsed.query)
             with self.app.lock:
                 tracks = self.app.service.list_tracks(
                     query.get("q", [""])[0], query.get("decade", [""])[0],
                     query.get("type", [""])[0], query.get("status", [""])[0],
+                    summary=parsed.path == "/api/tracks/summary",
                 )
             return self.json_response(tracks)
         if parsed.path == "/api/settings":

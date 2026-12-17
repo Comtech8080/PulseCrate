@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .db import connect, track_dict
+from .db import connect, track_dict, track_summary, TRACK_SUMMARY_COLUMNS
 from .video_processing import validate_processing, process_video
 from .metadata import DEFAULT_GENRE_RULES, configure_genre_rules, parse_genre_rules
 from .metadata import ALL_EXTENSIONS, VIDEO_EXTENSIONS, detect_bpm, detect_cues, inspect_media, safe_filename, waveform_peaks, write_audio_tags, normalize_embedded_genre, canonical_genres, ffprobe
@@ -1272,8 +1272,9 @@ class LibraryService:
                 "candidate_version": version,
             })
 
-    def list_tracks(self, query="", decade="", media_type="", status=""):
-        sql = "SELECT * FROM tracks WHERE 1=1"
+    def list_tracks(self, query="", decade="", media_type="", status="", summary=False):
+        columns = ", ".join(TRACK_SUMMARY_COLUMNS) if summary else "*"
+        sql = f"SELECT {columns} FROM tracks WHERE 1=1"
         args = []
         if query:
             sql += " AND (title LIKE ? OR artist LIKE ? OR genres_json LIKE ?)"
@@ -1290,7 +1291,8 @@ class LibraryService:
         elif status == "review":
             sql += " AND approved=0"
         sql += " ORDER BY imported_at DESC, id DESC"
-        rows = [track_dict(row) for row in self.db.execute(sql, args)]
+        convert = track_summary if summary else track_dict
+        rows = [convert(row) for row in self.db.execute(sql, args)]
         # Never wait for removable media while serving the library list.
         for item in rows:
             item["missing"] = self._availability.get(item.get("stored_path"), False)

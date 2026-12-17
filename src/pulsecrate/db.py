@@ -104,3 +104,19 @@ def track_dict(row):
     item["popularity_manual"] = bool(item.get("popularity_manual", 0))
     item["popularity_approved"] = bool(item.get("popularity_approved", 0))
     return item
+
+
+TRACK_SUMMARY_COLUMNS = ("id", "title", "artist", "album", "year", "decade", "media_type", "duration",
+    "bpm", "approved", "genres_json", "suggested_genres_json", "metadata_conflict", "genre_lookup_status",
+    "genre_lookup_message", "popularity_status", "popularity_score", "stored_path", "imported_at", "updated_at")
+
+
+def track_summary(row):
+    item = dict(row)
+    item["genres"] = canonical_genres(json.loads(item.pop("genres_json") or "[]"))
+    suggestions = json.loads(item.pop("suggested_genres_json") or "[]")
+    item["suggested_genres"] = [{"name": name} for name in canonical_genres(
+        [entry.get("name") for entry in suggestions if isinstance(entry, dict)])]
+    item["approved"] = bool(item["approved"])
+    item["metadata_conflict"] = bool(item["metadata_conflict"])
+    return item
