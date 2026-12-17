@@ -10,6 +10,7 @@ WorkingDirectory=/var/lib/pulsecrate
 ExecStart=/usr/bin/python3 -m pulsecrate.server
 Restart=always
 RestartSec=3
+LimitNOFILE=65536
 Environment=PYTHONPATH=/usr/lib/pulsecrate
 Environment=PULSECRATE_CONFIG=/etc/pulsecrate/config.json
 AmbientCapabilities=CAP_NET_BIND_SERVICE

@@ -1,6 +1,7 @@
 import json
 import threading
 import sqlite3
+from contextlib import closing
 import time
 from collections import OrderedDict
 import re
@@ -126,7 +127,7 @@ class MusicBrainzGenreDetector:
 
     def set_cache_path(self, path):
         self._cache_path = str(path)
-        with sqlite3.connect(self._cache_path, timeout=2) as db:
+        with closing(sqlite3.connect(self._cache_path, timeout=2)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS responses (url TEXT PRIMARY KEY, timestamp REAL, body TEXT)')
             db.execute('DELETE FROM responses WHERE timestamp < ?', (time.time()-86400*7,))
 
@@ -134,7 +135,7 @@ class MusicBrainzGenreDetector:
         if not self._cache_path or "api_key=" in url:
             return None
         try:
-            with sqlite3.connect(self._cache_path, timeout=2) as db:
+            with closing(sqlite3.connect(self._cache_path, timeout=2)) as db, db:
                 if data is not None:
                     db.execute('INSERT OR REPLACE INTO responses VALUES (?,?,?)', (url,time.time(),json.dumps(data)))
                 else:
