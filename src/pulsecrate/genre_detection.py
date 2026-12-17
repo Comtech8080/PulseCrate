@@ -55,6 +55,7 @@ def clean_title(value):
     previous = None
     while previous != value:
         previous, value = value, re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", value)
+    value = re.sub(r"\s+(?:[-–—]\s*)?(?:clean|dirty|explicit|extended|radio edit|single edit|redrum|re-drum|intro edit|outro edit|official video|music video)(?:\s+(?:mix|edit|version))?$", "", value, flags=re.I)
     return normalize_label(value)
 
 
@@ -171,13 +172,16 @@ class MusicBrainzGenreDetector:
                 with self.opener(request, timeout=self.timeout) as response:
                     data = json.loads(response.read().decode("utf-8"))
                 self._failures[provider] = 0
+                self._cooldown.pop(provider, None)
                 with self._cache_lock:
                     self._cache[url] = (time.monotonic(), data)
                     while len(self._cache) > 4096:
                         self._cache.popitem(last=False)
                 self._disk_cache(url, data)
                 return data
-            except (HTTPError, URLError, TimeoutError, OSError, ValueError):
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
+                if isinstance(exc, HTTPError):
+                    exc.close()
                 failures = self._failures.get(provider, 0) + 1
                 self._failures[provider] = failures
                 if failures >= 2:
@@ -205,7 +209,7 @@ class MusicBrainzGenreDetector:
 
     @staticmethod
     def _candidate_score(artist, title, collaborators, candidate_artist, candidate_title):
-        artist_score = _similarity(artist, clean_artist(candidate_artist))
+        artist_score = max(_similarity(artist, clean_artist(candidate_artist)), _similarity(artist, candidate_artist))
         title_score = _similarity(_base_title(title), _base_title(candidate_title))
         candidate_people = " ".join(_people(candidate_artist) + _people(candidate_title))
         candidate_people_folded = _fold(candidate_people)
@@ -222,7 +226,7 @@ class MusicBrainzGenreDetector:
         if artist_score < .82 or title_score < .80:
             return 0
         if collaborators and collaborator_score == 0:
-            score = min(score, 74)
+            score = min(score, 90) if artist_score == 1 and title_score == 1 else min(score, 74)
         return score
 
     @staticmethod
@@ -253,7 +257,7 @@ class MusicBrainzGenreDetector:
         def musicbrainz():
             query = f'recording:"{title.replace(chr(34), "")}" AND artist:"{artist.replace(chr(34), "")}"'
             try:
-                data = self._get("recording/", {"query": query, "limit": 10})
+                data = self._get("recording/", {"query": query, "limit": 15})
                 for recording in data.get("recordings") or []:
                     credit = " ".join(
                         item.get("name", "") for item in recording.get("artist-credit") or []
@@ -275,11 +279,17 @@ class MusicBrainzGenreDetector:
                         ]),
                     })
             except (HTTPError, URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
-                provider_errors.append(f"MusicBrainz {type(exc).__name__}")
+                provider_errors.append(f"MusicBrainz HTTP {exc.code}" if isinstance(exc, HTTPError) else f"MusicBrainz {type(exc).__name__}")
 
         def deezer():
             try:
-                data = self._request("https://api.deezer.com/search?" + urlencode({"q": f'artist:"{artist}" track:"{title}"', "limit": 10}))
+                data = self._request("https://api.deezer.com/search?" + urlencode({"q": f'artist:"{artist}" track:"{title}"', "limit": 15}))
+                if data.get("error"):
+                    raise ValueError("Deezer API error")
+                if not data.get("data"):
+                    data = self._request("https://api.deezer.com/search?" + urlencode({"q": f"{artist} {title}", "limit": 15}))
+                    if data.get("error"):
+                        raise ValueError("Deezer API error")
                 for item in data.get("data", []):
                     credit = item.get("artist", {}).get("name")
                     score = self._candidate_score(artist, title, collaborators, credit, item.get("title"))
@@ -330,6 +340,8 @@ class MusicBrainzGenreDetector:
             artist_lookups = 0
             try:
                 itunes = self._get_itunes(artist, title)
+                if original_artist != artist and not any(self._candidate_score(artist, title, collaborators, item.get("artistName"), item.get("trackName")) >= 80 for item in itunes.get("results") or []):
+                    itunes = self._get_itunes(original_artist, title)
                 for item in itunes.get("results") or []:
                     score = self._candidate_score(
                         artist, title, collaborators, item.get("artistName"), item.get("trackName")
@@ -413,7 +425,7 @@ class MusicBrainzGenreDetector:
         ranked = sorted(genre_weights.values(), key=lambda item: (-item["weight"], item["name"]))
         broad = next((item for item in ranked if item.get("artist")), None)
         primary_key = broad["name"].casefold() if broad else (ranked[0]["name"].casefold() if ranked else "")
-        ordered = ([broad] if broad else []) + [item for item in ranked if item["name"].casefold() != primary_key]
+        ordered = ([broad] if broad else ranked[:1]) + [item for item in ranked if item["name"].casefold() != primary_key]
         genres = []
         for index, item in enumerate(ordered[:max_genres]):
             confidence = min(94, round(best["score"] * (.90 if index == 0 else .80)))

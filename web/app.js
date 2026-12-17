@@ -218,7 +218,7 @@ async function refreshOnlineScans(){
       panel.classList.toggle("complete",s.stage==="complete");panel.classList.toggle("failed",s.stage==="failed");
       $(prefix+"retry").hidden=!terminal;$(prefix+"dismiss").hidden=!terminal;
       if(type==="genre"){ $(prefix+"pause").hidden=!["queued","scanning"].includes(s.stage);$(prefix+"resume").hidden=s.stage!=="paused";$(prefix+"cancel").hidden=!active||s.stage==="cancelling"; }
-      $(prefix+"count").textContent=(s.processed||0)+" / "+(s.total||0)+" checked · "+(type==="genre"?(s.matched||0)+" matched · "+(s.conflicts||0)+" conflicts":(s.checked||0)+" completed")+" · "+(s.failed||0)+" failed";
+      $(prefix+"count").textContent=(s.processed||0)+" / "+(s.total||0)+" checked · "+(type==="genre"?(s.matched||0)+" matched · "+(s.conflicts||0)+" conflicts · "+(s.not_found||0)+" no match · "+(s.provider_unavailable||0)+" provider unavailable":(s.checked||0)+" completed")+" · "+(s.failed||0)+" failed";
       $(prefix+"file").textContent=s.current_file||s.stage;
       $(prefix+"percent").textContent=(s.percent||0)+"%";$(prefix+"progress").style.width=(s.percent||0)+"%";
       $(prefix+"message").textContent=[s.message||"Online metadata lookup running.",s.provider?"Provider: "+s.provider:"",s.workers?s.workers+" workers":"",...Object.entries(s.diagnostics||{}).map(([name,d])=>name+": "+d.seconds+"s ("+d.failures+" consecutive failures)"+(d.attempts?" · "+d.matches+"/"+d.attempts+" genre matches · "+d.average_seconds+"s avg":"")),s.tracks_per_minute!=null?s.tracks_per_minute+" songs/min":"",active&&s.eta_seconds!=null?"ETA "+Math.ceil(s.eta_seconds/60)+" min":""].filter(Boolean).join(" · ");

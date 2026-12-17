@@ -2535,7 +2535,7 @@ class LibraryService:
                 ((datetime.now(timezone.utc)-timedelta(hours=1)).isoformat(), int(retry))
             ).fetchall()
             total = len(rows)
-            status.update(stage="scanning", total=total, processed=0, checked=0, matched=0, conflicts=0, failed=0)
+            status.update(stage="scanning", total=total, processed=0, checked=0, matched=0, conflicts=0, failed=0, not_found=0, provider_unavailable=0)
             from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
             started = time.monotonic()
             count = 0
@@ -2578,7 +2578,9 @@ class LibraryService:
                             elif state == "review_required":
                                 status["conflicts"] += 1
                             elif state == "unavailable":
-                                status["failed"] += 1
+                                status["provider_unavailable"] += 1
+                            elif state == "not_found":
+                                status["not_found"] += 1
                         except Exception as exc:
                             database.rollback()
                             status["failed"] += 1
